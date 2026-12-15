@@ -147,6 +147,12 @@ def basket(markets, c, members, maxima, last, fee=HL_FEE, ceiling=CEILING, liqui
     return days, stopped(total / SLOTS), coins
 
 
+def priced(markets, maxima):
+    """The coins on Hyperliquid's terms on some night, so liable to liquidation: listed there, with nights from
+    SWITCH. Each needs its hourly lows and highs, held or not."""
+    return {s for s, m in markets.items() if s in maxima and m.days[-1] >= ms(SWITCH)}
+
+
 def holders(coins, since=SWITCH):
     """The coins holding a slot or a wind-down position on any night from `since`."""
     return {s for s, r in coins.items() if np.any(r["leverage"][r["days"] >= ms(since)] != 0)}
@@ -290,15 +296,14 @@ def report(markets, c, members, maxima):
 
 def setup(ranges=False):
     """c, the monthly lists through the reported period, every coin ever on them and Hyperliquid's maximum leverage
-    for each. With `ranges`, the coins that hold a position from SWITCH also get their hourly lows and highs."""
+    for each. With `ranges`, the coins on Hyperliquid's terms on some night also get their hourly lows and highs."""
     c = backtest.scales(backtest.Market())
     members = lists(until=REPORTED[1])
     symbols = sorted(set().union(*members.values()))
     markets = {s: CoinMarket(s) for s in symbols}
     maxima = max_leverages(json.load(open("data/hl_meta_universe.json")), symbols)
     if ranges:
-        coins = basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None, liquidate=False, hl=False)[2]
-        markets |= {s: CoinMarket(s, ranges=True) for s in holders(coins)}
+        markets |= {s: CoinMarket(s, ranges=True) for s in priced(markets, maxima)}
     return c, members, markets, maxima
 
 

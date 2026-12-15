@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from backtest import FAMILY, ms
-from repick_hl_read import (GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, report, split,
-                            stopped, trade_limited, venue_funding)
+from repick_hl_read import (GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, priced, report,
+                            split, stopped, trade_limited, venue_funding)
 from repick_read import trade
 from rule import DAY
 
@@ -86,11 +86,11 @@ def test_the_maximum_leverage_is_found_through_the_symbol_map():
 
 
 class Market:
-    """A made-up CoinMarket: one night a day from 2020-12-01 to 2026-10-31 with what basket() reads."""
+    """A made-up CoinMarket: one night a day from 2020-12-01 to `last` with what basket() reads."""
 
-    def __init__(self, seed):
+    def __init__(self, seed, last="2026-10-31"):
         rng = np.random.default_rng(seed)
-        self.days = np.arange(ms("2020-12-01"), ms("2026-11-01"), DAY)
+        self.days = np.arange(ms("2020-12-01"), ms(last) + DAY, DAY)
         n = len(self.days)
         self.day_return = rng.normal(0, 0.05, n)
         self.trend = rng.normal(0, 1, n)
@@ -142,3 +142,15 @@ def test_the_coins_holding_a_position_from_the_switch_include_one_winding_down()
     dropped = {m: (s | {"C0USDT"} if m < "2024-02" else s - {"C0USDT"}) for m, s in members.items()}
     _, _, coins = basket(markets, c, dropped, maxima, REPORTED[1], ceiling=None, liquidate=False, hl=False)
     assert "C0USDT" in holders(coins) and "C12USDT" not in holders(coins)
+
+
+def test_every_coin_on_hyperliquids_terms_on_some_night_gets_its_hourly_ranges_held_or_not():
+    markets, c, members, maxima = made_up_read()
+    markets["C11USDT"] = Market(11, last="2023-06-30")
+    del maxima["C10USDT"]
+    members = {m: s - {"C9USDT", "C10USDT"} if m >= "2023-01" else s for m, s in members.items()}
+    assert priced(markets, maxima) == {f"C{i}USDT" for i in range(13)} - {"C10USDT", "C11USDT"}
+    for symbol in ("C10USDT", "C11USDT"):
+        del markets[symbol].worst_fall, markets[symbol].worst_rise
+    _, _, coins = basket(markets, c, members, maxima, REPORTED[1])
+    assert "C9USDT" not in holders(coins)                  # flat from the switch, and still read for liquidations
