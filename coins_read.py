@@ -5,6 +5,7 @@ with holding BTC instead. Read-only.
     python coins_read.py check     # engine check: BTC through this coin path against backtest.py's own market
     python coins_read.py read      # the one read; refuses a rerun
 """
+import json
 import sys
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import backtest
 import binance_archive
 import rule
 from backtest import compounded, line, periods, run, summary
+from grid_backtest import hl_coin
 from rule import DAY, HOUR, participation
 from stats import alpha, deflated_sharpe
 
@@ -24,11 +26,13 @@ FEE, STRESS = 0.0005, 0.0010
 MISSING_FUNDING = 1e-4                       # per 8 h, for a month without prints
 TRIALS = 275
 GUARD = Path("data/coins/read.out")
+HL_FUNDING = Path("data/hl_funding")
 
 
 class CoinMarket(backtest.Market):
     """backtest.Market's nights for one Binance USDT perp from the public archive: perp closes and quote volume on a
-    gapless hourly clock, Binance funding. The coin's life ends at its last hour with volume."""
+    gapless hourly clock, Binance funding, and Hyperliquid's where pulled. The coin's life ends at its last hour with
+    volume."""
 
     def __init__(self, symbol):
         bars = binance_archive.hourly(symbol)
@@ -59,9 +63,24 @@ class CoinMarket(backtest.Market):
         order = np.argsort(times + made_up, kind="stable")
         self.funding = {"binance": self.day_funding(opens, np.array(times + made_up)[order],
                                                     np.array(rates + [MISSING_FUNDING] * len(made_up))[order])}
+        self.funding["hl"], count = self.hyperliquid(opens, symbol)
+        self.funding_count = {"hl": count}
         month_ago = np.where(self.signal >= 720, self.signal - 720, 0)
         self.momentum = np.where(self.signal >= 720, np.sign(self.close[self.signal] / self.close[month_ago] - 1), np.nan)
         self.trends = {}
+
+    def hyperliquid(self, opens, symbol):
+        """Hyperliquid's funding (pull.py hl-funding-batch) summed over each holding day as Binance's is, and how many
+        hourly prints went into each: 24 on a full night, fewer on a partial or missing one. No file, no prints."""
+        path = HL_FUNDING / f"{hl_coin(symbol)}.json"
+        prints = json.load(open(path)) if path.exists() else []
+        times = np.array([p["time"] for p in prints], dtype=np.int64)
+        early = times[times % HOUR >= HOUR // 2]
+        if len(early):
+            raise ValueError(f"{path}: {len(early)} prints stamped before their hour, which day_funding would put in the "
+                             f"hour before; the first at {early[0]}")
+        rates = np.array([float(p["fundingRate"]) for p in prints])
+        return self.day_funding(opens, times, rates), self.day_funding(opens, times, np.ones(len(times))).astype(int)
 
     def live(self, first, last):
         """Nights between first and last whose inputs all exist."""
