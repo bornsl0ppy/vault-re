@@ -88,3 +88,16 @@ def test_the_lists_run_to_their_until_date_and_by_default_stop_at_2026_09(monkey
     longer = repick_read.lists(until="2027-02-28")
     assert max(longer) == "2027-02"
     assert {k: v for k, v in longer.items() if k <= "2026-09"} == standing
+
+
+def test_the_lists_can_be_made_from_another_listing(monkeypatch):
+    first, last = ms("2020-10-01"), ms("2026-12-01")
+    days = np.arange(first, last, DAY)
+    coins = [f"C{i}USDT" for i in range(12)]
+    monkeypatch.setattr(repick_read, "hl_listings", lambda: {c: (first, last) for c in coins})
+    monkeypatch.setattr(binance_archive, "coins", lambda: coins)
+    monkeypatch.setattr(binance_archive, "hourly", lambda s: {"open_time": days,
+                                                             "quote_volume": np.full(len(days), 1e6 * (1 + int(s[1:-4])))})
+    without = repick_read.lists(listed={c: (first, last) for c in coins if c != "C11USDT"})
+    assert "C11USDT" in without["2023-05"] and "C11USDT" not in without["2023-06"]
+    assert "C11USDT" in repick_read.lists()["2023-06"]

@@ -63,9 +63,10 @@ def month(t):
     return dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).strftime("%Y-%m")
 
 
-def lists(until=SEEN[1]):
-    """Each month's members, re-picked at 00:00 UTC on its first day, from 2021-01 to the month of `until`."""
-    listed = hl_listings()
+def lists(until=SEEN[1], listed=None):
+    """Each month's members, re-picked at 00:00 UTC on its first day, from 2021-01 to the month of `until`. listed:
+    when each coin traded on Hyperliquid, keyed by Binance symbol; hl_listings() if None."""
+    listed = hl_listings() if listed is None else listed
     volumes = {}
     for symbol in binance_archive.coins():
         if symbol == "BTCUSDT":
