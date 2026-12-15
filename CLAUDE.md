@@ -31,3 +31,8 @@ CONTEXT.md. Results: FINDINGS.md.
 10. `python charts.py`: the two charts in the README, after steps 6 and 9
 11. `python coins_read.py check|read` and `python repick_read.py check|read`: the BTC rule on other coins; both
     reads were done 2026-11-25 and 11-27 and refuse a rerun
+12. The re-picked list on Hyperliquid's terms: `python repick_hl_read.py check` names the coins that hold a position
+    from 2024-02-01; `python pull.py hl-funding-batch 2024-01-31 --until 2026-11-01 COIN...` pulls their hourly
+    funding into `data/hl_funding/` (add BTC, or copy `data/btc/hl_funding.json` there as `BTC.json`, for check's
+    BTC line); `check` again, then `python repick_hl_read.py read`, which fetches the hourly highs and lows it needs,
+    is read once and refuses a rerun
