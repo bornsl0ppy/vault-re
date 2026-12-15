@@ -338,10 +338,20 @@ def check():
           f"Binance's funding for want of prints {short.sum()}")
 
 
+def preflight(markets, c, members, maxima):
+    """Refuse to start the read while a coin that holds a position from SWITCH has no maximum leverage on
+    Hyperliquid: the book would stop on it halfway."""
+    coins = basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None, liquidate=False, hl=False)[2]
+    unlisted = sorted(holders(coins) - set(maxima))
+    if unlisted:
+        raise SystemExit(f"no maximum leverage on Hyperliquid for {', '.join(unlisted)}, held from {SWITCH}")
+
+
 def read():
     if GUARD.exists():
         raise SystemExit(f"{GUARD} exists: the read was done. A rerun needs a bug fix logged with the results.")
     c, members, markets, maxima = setup(ranges=True)
+    preflight(markets, c, members, maxima)
     GUARD.parent.mkdir(parents=True, exist_ok=True)
     GUARD.write_text("read started\n")
     lines, (days, returns) = report(markets, c, members, maxima)

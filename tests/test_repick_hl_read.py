@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from backtest import FAMILY, ms
-from repick_hl_read import (GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, priced, report,
-                            split, stopped, trade_limited, venue_funding)
+from repick_hl_read import (GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, preflight, priced,
+                            report, split, stopped, trade_limited, venue_funding)
 from repick_read import trade
 from rule import DAY
 
@@ -154,3 +154,11 @@ def test_every_coin_on_hyperliquids_terms_on_some_night_gets_its_hourly_ranges_h
         del markets[symbol].worst_fall, markets[symbol].worst_rise
     _, _, coins = basket(markets, c, members, maxima, REPORTED[1])
     assert "C9USDT" not in holders(coins)                  # flat from the switch, and still read for liquidations
+
+
+def test_the_read_refuses_to_start_when_a_coin_held_from_the_switch_has_no_maximum_leverage():
+    markets, c, members, maxima = made_up_read()
+    preflight(markets, c, members, maxima)
+    del maxima["C3USDT"]
+    with pytest.raises(SystemExit, match="C3USDT"):
+        preflight(markets, c, members, maxima)
