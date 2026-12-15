@@ -10,11 +10,11 @@ DAY, HOUR = 86_400_000, 3_600_000
 T0 = 1_700_006_400_000                              # 2023-11-15 00:00 UTC
 
 
-def archive(tmp_path, monkeypatch, hours=240):
-    """A made-up Binance archive for FOOUSDT under tmp_path, the working folder: hourly bars from T0 and funding
+def archive(tmp_path, monkeypatch, hours=240, start=T0):
+    """A made-up Binance archive for FOOUSDT under tmp_path, the working folder: hourly bars from `start` and funding
     every 8 hours. Returns the bars' open times."""
     monkeypatch.chdir(tmp_path)
-    opens = T0 + np.arange(hours) * HOUR
+    opens = start + np.arange(hours) * HOUR
     root = tmp_path / "data" / "binance_um"
     (root / "1h").mkdir(parents=True)
     np.savez(root / "1h" / "FOOUSDT.npz", open_time=opens, close=100 + np.arange(hours) / 10,
@@ -22,6 +22,11 @@ def archive(tmp_path, monkeypatch, hours=240):
     (root / "funding").mkdir()
     np.savez(root / "funding" / "FOOUSDT.npz", time=opens[::8], rate=np.full(len(opens[::8]), 1e-4))
     return opens
+
+
+def ranges(tmp_path, times, high, low):
+    (tmp_path / "data" / "binance_um" / "1h_range").mkdir()
+    np.savez(tmp_path / "data" / "binance_um" / "1h_range" / "FOOUSDT.npz", open_time=times, high=high, low=low)
 
 
 def hl_prints(tmp_path, times, rates):
@@ -83,3 +88,39 @@ def test_a_print_stamped_before_its_hour_is_refused(tmp_path, monkeypatch):
     hl_prints(tmp_path, np.r_[opens[:50] + 49, opens[50] - 1], np.full(51, 1e-5))
     with pytest.raises(ValueError, match="before their hour"):
         CoinMarket("FOOUSDT")
+
+
+def test_a_nights_extremes_come_from_the_24_bars_after_its_fill_and_no_others(tmp_path, monkeypatch):
+    opens = archive(tmp_path, monkeypatch)
+    times = np.arange(opens[0] - 5 * HOUR, opens[-1] + 48 * HOUR + 1, HOUR)          # starts before, ends after
+    close = 100 + (times - opens[0]) / HOUR / 10
+    high, low = close + 0.05, close - 0.05
+    at = lambda t: np.flatnonzero(times == t)[0]
+    fill = T0 + 2 * DAY + HOUR                          # night 2's fill bar, opening at 01:00
+    low[at(fill)] = 50.0                                # it ends night 1
+    low[at(fill + 24 * HOUR)] = 60.0                    # the last bar of night 2
+    high[at(fill + HOUR)] = 200.0                       # the first
+    high[at(fill + 25 * HOUR)] = 300.0                  # the first of night 3
+    low[times > opens[-1]] = 1.0
+    ranges(tmp_path, times, high, low)
+    m = CoinMarket("FOOUSDT", ranges=True)
+    k = np.flatnonzero(m.days == T0 + 2 * DAY)[0]
+    entry = m.close[m.fill]
+    assert m.worst_fall[k] == pytest.approx(60.0 / entry[k] - 1)
+    assert m.worst_rise[k] == pytest.approx(200.0 / entry[k] - 1)
+    assert m.worst_fall[k - 1] == pytest.approx(50.0 / entry[k - 1] - 1)
+    assert m.worst_rise[k + 1] == pytest.approx(300.0 / entry[k + 1] - 1)
+    assert np.all(m.worst_fall > -0.6)
+
+
+def test_no_hourly_high_or_low_after_2026_11_25_is_read(tmp_path, monkeypatch):
+    start = 1_795_132_800_000                           # 2026-11-20 00:00 UTC
+    opens = archive(tmp_path, monkeypatch, start=start)
+    low = 100 + np.arange(len(opens)) / 10 - 0.05
+    night = start + 5 * DAY                             # 2026-11-25: its bars run to 01:00 on the 26th
+    low[opens == night + 23 * HOUR] = 80.0
+    low[opens == night + 24 * HOUR] = 50.0
+    ranges(tmp_path, opens, low + 0.1, low)
+    m = CoinMarket("FOOUSDT", ranges=True)
+    k = np.flatnonzero(m.days == night)[0]
+    assert m.worst_fall[k] == pytest.approx(80.0 / m.close[m.fill[k]] - 1)
