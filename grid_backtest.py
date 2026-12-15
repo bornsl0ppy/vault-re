@@ -46,6 +46,7 @@ SELECTIONS = {"volatile": (10, "volatility 7d", "hl"), "week": (20, "move 7d", "
 FAMILY = {"centre": ("volatile", "unwind"), "hold": ("volatile", "hold"), "stop": ("volatile", "stop"),
           "week": ("week", "unwind"), "day": ("day", "unwind"), "binance-wide": ("binance", "unwind")}
 TRIALS = 1_100
+ALIASES = {"kDOGS": "DOGSUSDT", "kNEIRO": "NEIROUSDT", "JELLY": "JELLYJELLYUSDT"}
 
 
 def ms(day):
@@ -162,7 +163,20 @@ def next_month(month):
 
 
 def binance_symbol(coin):
+    """A Hyperliquid perp's Binance USDT perp: a k coin trades there per 1,000, unless Binance lists it whole or under
+    another name (ALIASES)."""
+    if coin in ALIASES:
+        return ALIASES[coin]
     return f"1000{coin[1:]}USDT" if coin.startswith("k") and coin[1:].isupper() else f"{coin}USDT"
+
+
+def hl_coin(symbol):
+    """The Hyperliquid perp a Binance USDT perp maps to: binance_symbol reversed."""
+    for coin, aliased in ALIASES.items():
+        if aliased == symbol:
+            return coin
+    name = symbol.removesuffix("USDT")
+    return f"k{name[4:]}" if name.startswith("1000") and name[4:].isupper() else name
 
 
 def hl_listings():

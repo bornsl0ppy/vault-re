@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from backtest import simulate
-from repick_read import pick, trade
+from repick_read import pick, trade, unmapped
 
 
 def ranked(*coins):
@@ -64,3 +64,9 @@ def test_a_returning_member_starts_from_flat():
     aim = np.array([1.0, -1.0, 1.0])
     _, leverage = trade(aim, np.zeros(3), np.zeros(3), 0.0, np.array([True, False, True]))
     assert leverage[2] == pytest.approx(0.8)
+
+
+def test_check_names_the_hyperliquid_perps_with_no_binance_coin_under_the_map():
+    universe = [{"name": name} for name in ("ETH", "kPEPE", "kDOGS", "JELLY", "PURR", "HYPE")]
+    symbols = {"ETHUSDT", "1000PEPEUSDT", "DOGSUSDT", "JELLYJELLYUSDT", "HYPEUSDT"}
+    assert unmapped(universe, symbols) == ["PURR"]

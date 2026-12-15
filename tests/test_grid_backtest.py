@@ -1,6 +1,7 @@
 import pytest
 
-from grid_backtest import CAP, DEPTHS, ENTRY, FIRST_RUNG, MINUTE, TAKE_PROFIT, UNWIND_HOURS, Costs, deal
+from grid_backtest import (CAP, DEPTHS, ENTRY, FIRST_RUNG, MINUTE, TAKE_PROFIT, UNWIND_HOURS, Costs, binance_symbol, deal,
+                           hl_coin)
 
 FREE = Costs(taker=0.0, maker=0.0)
 MIDNIGHT = 1_700_006_400_000
@@ -88,3 +89,10 @@ def test_equity_is_marked_at_each_utc_midnight():
     path = [(MIDNIGHT - MINUTE, 100.5, 99.5, 99.0), (MIDNIGHT, 100.5, 99.5, 100.0)]
     out = deal(path, MIDNIGHT - 2 * MINUTE, 100.0, 1.0, "hold", FREE, until=MIDNIGHT + MINUTE)
     assert out["marks"] == [(MIDNIGHT, pytest.approx(1 - ENTRY * 0.01))]
+
+
+@pytest.mark.parametrize("coin, symbol", [("kDOGS", "DOGSUSDT"), ("kNEIRO", "NEIROUSDT"), ("JELLY", "JELLYJELLYUSDT"),
+                                          ("kPEPE", "1000PEPEUSDT"), ("ETH", "ETHUSDT")])
+def test_hyperliquid_names_and_binance_symbols_map_both_ways(coin, symbol):
+    assert binance_symbol(coin) == symbol
+    assert hl_coin(symbol) == coin

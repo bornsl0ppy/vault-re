@@ -6,6 +6,7 @@ compares with holding BTC instead. Read-only.
     python repick_read.py read      # the one read; refuses a rerun
 """
 import datetime as dt
+import json
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import backtest
 import binance_archive
 from backtest import STEP, compounded, line, ms, periods, run, summary
 from coins_read import CoinMarket, holding, mixed, sharpe
-from grid_backtest import hl_listings
+from grid_backtest import binance_symbol, hl_listings
 from rule import DAY
 
 SLOTS, KEEP, LISTED_DAYS, WINDOW_DAYS = 10, 15, 60, 30
@@ -126,10 +127,18 @@ def describe(members):
               for k in ("2021-01", "2022-05", "2023-06", "2024-06", "2025-08", "2026-09") if k in members]]
 
 
+def unmapped(universe, symbols):
+    """The Hyperliquid perps (rows of its meta universe) whose Binance symbol under the map isn't among `symbols`."""
+    return sorted(row["name"] for row in universe if binance_symbol(row["name"]) not in symbols)
+
+
 def check():
-    """The lists (volume only, no returns), and BTC through `trade` with every night a member against the engine."""
+    """The lists (volume only, no returns), the Hyperliquid perps the symbol map finds no Binance coin for, and BTC
+    through `trade` with every night a member against the engine."""
     c, members, markets = setup()
     print("\n".join(describe(members)))
+    missing = unmapped(json.load(open("data/hl_meta_universe.json")), set(binance_archive.coins()))
+    print(f"{len(missing)} Hyperliquid perps with no Binance coin under the symbol map: {', '.join(missing)}")
     btc = markets["BTCUSDT"]
     mask = btc.between("2019-10-15", GATED[1]) & np.isfinite(btc.x("perp"))
     engine, _ = run(btc, c, mask, "perp", "binance", FEE)
