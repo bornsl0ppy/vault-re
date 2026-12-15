@@ -1,8 +1,11 @@
 import numpy as np
 import pytest
 
-from backtest import simulate
+import binance_archive
+import repick_read
+from backtest import ms, simulate
 from repick_read import pick, trade, unmapped
+from rule import DAY
 
 
 def ranked(*coins):
@@ -70,3 +73,18 @@ def test_check_names_the_hyperliquid_perps_with_no_binance_coin_under_the_map():
     universe = [{"name": name} for name in ("ETH", "kPEPE", "kDOGS", "JELLY", "PURR", "HYPE")]
     symbols = {"ETHUSDT", "1000PEPEUSDT", "DOGSUSDT", "JELLYJELLYUSDT", "HYPEUSDT"}
     assert unmapped(universe, symbols) == ["PURR"]
+
+
+def test_the_lists_run_to_their_until_date_and_by_default_stop_at_2026_09(monkeypatch):
+    first, last = ms("2020-10-01"), ms("2026-12-01")
+    days = np.arange(first, last, DAY)
+    coins = [f"C{i}USDT" for i in range(12)]
+    monkeypatch.setattr(repick_read, "hl_listings", lambda: {c: (first, last) for c in coins})
+    monkeypatch.setattr(binance_archive, "coins", lambda: coins + ["BTCUSDT"])
+    monkeypatch.setattr(binance_archive, "hourly", lambda s: {"open_time": days,
+                                                             "quote_volume": np.full(len(days), 1e6 * (1 + int(s[1:-4])))})
+    standing = repick_read.lists()
+    assert min(standing) == "2021-01" and max(standing) == "2026-09"
+    longer = repick_read.lists(until="2027-02-28")
+    assert max(longer) == "2027-02"
+    assert {k: v for k, v in longer.items() if k <= "2026-09"} == standing

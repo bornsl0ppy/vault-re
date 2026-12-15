@@ -63,8 +63,8 @@ def month(t):
     return dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).strftime("%Y-%m")
 
 
-def lists():
-    """Each month's members, re-picked at 00:00 UTC on its first day, from 2021-01 to 2026-09."""
+def lists(until=SEEN[1]):
+    """Each month's members, re-picked at 00:00 UTC on its first day, from 2021-01 to the month of `until`."""
     listed = hl_listings()
     volumes = {}
     for symbol in binance_archive.coins():
@@ -76,10 +76,11 @@ def lists():
             volumes[symbol] = (bars["open_time"], np.concatenate([[0.0], np.cumsum(bars["quote_volume"])]),
                                bars["open_time"][traded[0]], bars["open_time"][traded[-1]])
     out, current = {}, set()
-    starts = [dt.datetime(y, m, 1, tzinfo=dt.timezone.utc) for y in range(2021, 2027) for m in range(1, 13)]
+    starts = [dt.datetime(y, m, 1, tzinfo=dt.timezone.utc)
+              for y in range(2021, int(until[:4]) + 1) for m in range(1, 13)]
     for start in starts:
         t = int(start.timestamp() * 1000)
-        if t > ms(SEEN[1]):
+        if t > ms(until):
             break
         volume = {}
         for symbol, (times, total, first, last) in volumes.items():
