@@ -5,6 +5,7 @@ crashes, as pre-registered in FINDINGS.md (section 6). Read-only.
     python grid_backtest.py fit        # selection rules against the vault's own picks
     python grid_backtest.py seen       # the rule over the vault's own months, beside its record
     python grid_backtest.py holdout    # the one read, 2020-01-08 to 2026-01-31; refuses a rerun
+    python grid_backtest.py report     # the read's report again from its saved deals -> grid_holdout_report2.out
 """
 import bisect
 import collections
@@ -391,8 +392,15 @@ def summary(deals, start, end):
             "ruin": any(d["exit"] == "ruin" for d in deals)}
 
 
-def equity_at(s, day):
-    return s["equity"][(ms(day) - s["days"][0]) // DAY]
+def growth(s, a, b):
+    """Equity growth between two UTC midnights (ms), or "ruined" if nothing was left at the first."""
+    before = s["equity"][(a - s["days"][0]) // DAY]
+    return s["equity"][(b - s["days"][0]) // DAY] / before - 1 if before > 0 else "ruined"
+
+
+def shown(value, spec, ruined=False):
+    """A statistic in the format spec, or "ruined" where a ruin left nothing to measure."""
+    return "ruined" if ruined or isinstance(value, str) else format(value, spec)
 
 
 def half_years(s, start, end):
@@ -400,8 +408,7 @@ def half_years(s, start, end):
     out = {}
     for year in range(2020, 2026):
         for half, (a, b) in enumerate(((f"{year}-01-01", f"{year}-07-01"), (f"{year}-07-01", f"{year + 1}-01-01"))):
-            a = max(ms(a), start)
-            out[f"{year}H{half + 1}"] = s["equity"][(ms(b) - start) // DAY] / s["equity"][(a - start) // DAY] - 1
+            out[f"{year}H{half + 1}"] = growth(s, max(ms(a), start), ms(b))
     return out
 
 
@@ -415,12 +422,14 @@ def without_best(s):
 
 
 def describe_deals(deals, start, end):
-    """Activity against the vault's: deals a day, rungs per deal, time in a deal, exits, the worst deals."""
+    """Activity against the vault's: deals a day and time in a deal over the days alive (to a ruin, if any), rungs per
+    deal, exits, the worst deals."""
     rungs = collections.Counter(min(d["rungs"], 6) for d in deals)
     exits = collections.Counter(d["exit"] for d in deals)
-    busy = sum(d["end"] - d["start"] for d in deals) / (end - start)
+    alive = next((d["end"] for d in deals if d["exit"] == "ruin"), end) - start
+    busy = sum(d["end"] - d["start"] for d in deals) / alive
     worst = sorted(deals, key=lambda d: d["equity"] / d["before"])[:5]
-    lines = [f"  {len(deals) / ((end - start) / DAY):.1f} deals a day (vault 6.0), in a deal {busy:.0%} of the time (vault 87%)",
+    lines = [f"  {len(deals) / (alive / DAY):.1f} deals a day (vault 6.0), in a deal {busy:.0%} of the time (vault 87%)",
              "  rungs per deal: " + ", ".join(f"{k if k < 6 else '6 (cap)'}: {rungs[k] / len(deals):.0%}" for k in sorted(rungs)) +
              " (vault: 63% none, 16% one, 9% two, 6% three, 2% past five)",
              "  exits: " + ", ".join(f"{k} {v}" for k, v in exits.most_common()),
@@ -439,7 +448,7 @@ def crash_weeks(deals, s):
         held = collections.defaultdict(list)
         for d in inside:
             held[d["coin"]].append(d)
-        lines.append(f"  {name}: {equity_at(s, b) / equity_at(s, a) - 1:+.1%}; " + "; ".join(
+        lines.append(f"  {name}: {shown(growth(s, ms(a), ms(b)), '+.1%')}; " + "; ".join(
             f"{coin} {len(ds)} deals, worst {min(d['equity'] / d['before'] - 1 for d in ds):+.1%} ({max(d['rungs'] for d in ds)} rungs)"
             for coin, ds in sorted(held.items(), key=lambda kv: min(d["equity"] / d["before"] for d in kv[1]))[:4]))
     return lines
@@ -454,27 +463,31 @@ def report(runs, stress, start, end):
     no_days, no_month, best_month = without_best(centre)
     stressed = summary(stress, start, end)
     totals = {name: summary(deals, start, end) for name, deals in runs.items()}
-    gates = {"G1": deflated[TRIALS]["dsr"] >= 0.80, "G2": stressed["total"] > 0,
-             "G3": np.mean([g > 0 for g in halves.values()]) >= 0.55,
-             "G5": centre["drawdown"] >= -2.5 * centre["vol"], "G7": no_days > 0 and no_month > 0,
-             "G8": sum(t["total"] > 0 for t in totals.values()) >= 4, "no ruin": not centre["ruin"]}
+    ruined = centre["ruin"]
+    profitable = [g != "ruined" and g > 0 for g in halves.values()]
+    gates = {"G1": not ruined and deflated[TRIALS]["dsr"] >= 0.80, "G2": stressed["total"] > 0,
+             "G3": np.mean(profitable) >= 0.55,
+             "G5": not ruined and centre["drawdown"] >= -2.5 * centre["vol"], "G7": no_days > 0 and no_month > 0,
+             "G8": sum(t["total"] > 0 for t in totals.values()) >= 4, "no ruin": not ruined}
     lines = [f"== holdout {dt.date.fromtimestamp(start / 1000)} to {dt.date.fromtimestamp(end / 1000)}, centre rule"]
-    lines.append(f"  {centre['total']:+.1%} ({centre['cagr']:+.1%} a year), Sharpe {centre['sharpe']:.2f}, vol {centre['vol']:.1%}, "
-                 f"worst drawdown {centre['drawdown']:.1%}, worst inside a deal {min(d['lowest'] / d['before'] for d in runs['centre']) - 1:+.1%}")
-    lines.append(f"  G1 alpha over B (exposure {exposures[0]:+.2f}) and A ({exposures[1]:+.2f}): Sharpe {deflated[TRIALS]['sharpe']:.2f} over "
+    lines.append(f"  {centre['total']:+.1%} ({centre['cagr']:+.1%} a year), Sharpe {shown(centre['sharpe'], '.2f', ruined)}, "
+                 f"vol {shown(centre['vol'], '.1%', ruined)}, worst drawdown {centre['drawdown']:.1%}, "
+                 f"worst inside a deal {min(d['lowest'] / d['before'] for d in runs['centre']) - 1:+.1%}")
+    lines.append("  G1 alpha over B and A, its DSR and luck bar: ruined" if ruined else
+                 f"  G1 alpha over B (exposure {exposures[0]:+.2f}) and A ({exposures[1]:+.2f}): Sharpe {deflated[TRIALS]['sharpe']:.2f} over "
                  f"{deflated[TRIALS]['effective']:,.0f} effective days; DSR {deflated[TRIALS]['dsr']:.2f} at N {TRIALS:,} "
                  f"(luck bar {deflated[TRIALS]['luck']:.2f}), {deflated[100]['dsr']:.2f} at 100, {deflated[5]['dsr']:.2f} at 5")
     lines.append(f"  G2 at 10 bps a fill: {stressed['total']:+.1%}")
-    lines.append(f"  G3 half-years profitable {sum(g > 0 for g in halves.values())} of {len(halves)}: " +
-                 ", ".join(f"{k} {v:+.0%}" for k, v in halves.items()))
-    lines.append(f"  G5 worst drawdown {centre['drawdown']:.1%} against 2.5 x vol = {-2.5 * centre['vol']:.1%}")
+    lines.append(f"  G3 half-years profitable {sum(profitable)} of {len(halves)}: " +
+                 ", ".join(f"{k} {shown(v, '+.0%')}" for k, v in halves.items()))
+    lines.append(f"  G5 worst drawdown {centre['drawdown']:.1%} against 2.5 x vol = {shown(-2.5 * centre['vol'], '.1%', ruined)}")
     lines.append(f"  G7 without the 5 best days {no_days:+.1%}, without the best month ({best_month}) {no_month:+.1%}")
     lines.append("  G8 family at base costs: " + ", ".join(
         f"{name} {t['total']:+.1%} (DD {t['drawdown']:.0%}{', ruin' if t['ruin'] else ''})" for name, t in totals.items()))
     lines.append("  gates: " + ", ".join(f"{k} {'pass' if v else 'FAIL'}" for k, v in gates.items()))
-    lines.append("  by year: " + ", ".join(
-        f"{y} {equity_at(centre, f'{y + 1}-01-01' if y < 2026 else '2026-02-01') / equity_at(centre, max(f'{y}-01-01', '2020-01-08')) - 1:+.0%}"
-        for y in range(2020, 2026)))
+    years = {y: growth(centre, ms(max(f"{y}-01-01", "2020-01-08")), ms(f"{y + 1}-01-01" if y < 2026 else "2026-02-01"))
+             for y in range(2020, 2026)}
+    lines.append("  by year: " + ", ".join(f"{y} {shown(g, '+.0%')}" for y, g in years.items()))
     lines += describe_deals(runs["centre"], start, end)
     lines.append("  crash weeks:")
     lines += crash_weeks(runs["centre"], centre)
@@ -486,6 +499,14 @@ def report(runs, stress, start, end):
                   for name, first, last in zip(m["names"], m["first"], m["last"]) if name in held)
     lines.append(f"  made-up funding prints on coins the centre held: {made_up}")
     return "\n".join(lines)
+
+
+def pnl_lines(vault, engine):
+    """The replayed deals' P&L, each as a share of the equity at its entry: summed, and compounded deal after deal."""
+    return [f"  P&L summed over these deals, as a share of equity at each entry: vault {sum(vault):+.1%} (realized, "
+            f"before fees), engine {sum(engine):+.1%}",
+            f"  compounded deal after deal: vault {np.prod(1 + np.array(vault)) - 1:+.1%}, "
+            f"engine {np.prod(1 + np.array(engine)) - 1:+.1%}"]
 
 
 def check():
@@ -523,9 +544,8 @@ def check():
     same = np.mean([min(v[0], 6) == min(e[0], 6) for v, e in zip(vault, engine)])
     print(f"  same rung count deal by deal {same:.0%}; engine exits: " +
           ", ".join(f"{k} {v}" for k, v in collections.Counter(r["exit"] for _, r in pairs).most_common()))
-    vault_pnl = sum(sum(p for _, _, p in t["sells"]) / account_value(t["start"]) for t, _ in pairs)
-    print(f"  P&L summed over these deals, as a share of equity at each entry: vault {vault_pnl:+.1%} (realized, before fees), "
-          f"engine {sum(r['equity'] - 1 for _, r in pairs):+.1%}")
+    vault_pnl = [sum(p for _, _, p in t["sells"]) / account_value(t["start"]) for t, _ in pairs]
+    print("\n".join(pnl_lines(vault_pnl, [r["equity"] - 1 for _, r in pairs])))
 
 
 def fit():
@@ -571,5 +591,13 @@ def holdout():
     print(text)
 
 
+def reprint():
+    """The holdout's report again from its saved deals, into its own file: grid_holdout.out stays as read."""
+    runs, stress = pickle.load(open("data/cold_process/grid_holdout_deals.pkl", "rb"))
+    text = report(runs, stress, *HOLDOUT)
+    Path("data/cold_process/grid_holdout_report2.out").write_text(text + "\n")
+    print(text)
+
+
 if __name__ == "__main__":
-    {"check": check, "fit": fit, "seen": seen, "holdout": holdout}[sys.argv[1]]()
+    {"check": check, "fit": fit, "seen": seen, "holdout": holdout, "report": reprint}[sys.argv[1]]()
