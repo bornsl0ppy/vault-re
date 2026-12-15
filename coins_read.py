@@ -80,8 +80,8 @@ class CoinMarket(backtest.Market):
         times = np.array([p["time"] for p in prints], dtype=np.int64)
         early = times[times % HOUR >= HOUR // 2]
         if len(early):
-            raise ValueError(f"{path}: {len(early)} prints stamped before their hour, which day_funding would put in the "
-                             f"hour before; the first at {early[0]}")
+            raise ValueError(f"{path}: {len(early)} prints stamped before their hour, which day_funding would put in "
+                             f"the hour before; the first at {early[0]}")
         rates = np.array([float(p["fundingRate"]) for p in prints])
         return self.day_funding(opens, times, rates), self.day_funding(opens, times, np.ones(len(times))).astype(int)
 
