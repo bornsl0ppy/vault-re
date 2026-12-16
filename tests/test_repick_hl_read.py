@@ -70,13 +70,13 @@ def test_a_day_that_liquidates_11_or_more_open_slots_ruins_the_basket_and_fails_
     assert not re.search(r"\bnan\b|\binf\b", text)
 
 
-def test_a_night_falls_back_to_binance_funding_for_want_of_prints_not_for_a_zero_rate():
+def test_a_night_falls_back_to_binance_funding_unless_it_has_exactly_24_prints_whatever_their_rate():
     market = Market(0)
-    market.funding_count["hl"][:3] = [24, 0, 23]
-    market.funding["hl"][:3] = [0.0, 0.0, 0.002]
-    funding, short = venue_funding(market, np.arange(len(market.days)) < 3, np.ones(3, bool))
-    assert funding.tolist() == [0.0, market.funding["binance"][1], market.funding["binance"][2]]
-    assert short.tolist() == [False, True, True]
+    market.funding_count["hl"][:4] = [24, 0, 23, 25]
+    market.funding["hl"][:4] = [0.0, 0.0, 0.002, 0.003]
+    funding, short = venue_funding(market, np.arange(len(market.days)) < 4, np.ones(4, bool))
+    assert funding.tolist() == [0.0, *market.funding["binance"][1:4]]
+    assert short.tolist() == [False, True, True, True]
 
 
 def test_the_maximum_leverage_is_found_through_the_symbol_map():

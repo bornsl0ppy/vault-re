@@ -84,9 +84,9 @@ def trade_limited(aim, day_return, funding, fee, member, limit=None, liquidate=F
 
 
 def venue_funding(market, mask, venue):
-    """Each night's funding: Hyperliquid's on the `venue` nights with all 24 hourly prints, Binance's otherwise; and
-    the venue nights that fell back for want of prints."""
-    short = venue & (market.funding_count["hl"][mask] < 24)
+    """Each night's funding: Hyperliquid's on the `venue` nights with exactly 24 hourly prints, Binance's otherwise
+    (none, a partial night, or a doubled print); and the venue nights that fell back."""
+    short = venue & (market.funding_count["hl"][mask] != 24)
     return np.where(venue & ~short, market.funding["hl"][mask], market.funding["binance"][mask]), short
 
 
@@ -216,8 +216,8 @@ def costs(coins, end, nights):
             ", ".join(f"{k} {v * 100:+.1f}%" for k, v in parts.items()) + f" (total {sum(parts.values()) * 100:+.1f}%)",
             f"funding paid on the same positions, % of the basket a year: as charged {paid['funding'] * 100:+.2f}%, "
             f"Binance's {paid['binance'] * 100:+.2f}%",
-            f"held nights charged Binance's funding for want of Hyperliquid's 24 prints: "
-            f"{sum(n == 0 for _, _, n in short)} with none, {sum(n > 0 for _, _, n in short)} partial" +
+            f"held nights charged Binance's funding for want of exactly 24 Hyperliquid prints: "
+            f"{sum(n == 0 for _, _, n in short)} with none, {sum(n > 0 for _, _, n in short)} with another count" +
             "".join(f"; {hl_coin(s)} {date(d)} {n} prints" for s, d, n in short if n > 0)]
 
 
