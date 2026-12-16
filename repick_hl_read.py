@@ -17,8 +17,8 @@ import numpy as np
 
 import backtest
 from backtest import STEP, compounded, line, ms, periods, run, summary
-from coins_read import CoinMarket
-from grid_backtest import hl_coin
+from coins_read import HL_FUNDING, CoinMarket
+from grid_backtest import binance_symbol, hl_coin, hl_listings
 from repick_read import FEE, SLOTS, lists, month
 from repick_read import basket as repick_basket
 from rule import DAY
@@ -29,6 +29,7 @@ REPORTED = ("2025-08-24", "2026-10-30")
 HL_FEE, STRESS = 0.00045, 0.0010
 CEILING = 3.0                                  # the limit: the lower of this and half the coin's maximum leverage
 RANGES_END = "2026-10-31"                      # the reported period's last night ends on this day; no later bar is read
+OLD_KEYS = ("1000DOGSUSDT", "1000NEIROUSDT")    # kDOGS and kNEIRO's listings as the old symbol map keyed them
 GUARD = Path("data/coins/repick_hl.out")
 RETURNS = Path("data/coins/repick_hl_returns.npz")
 
@@ -155,6 +156,23 @@ def holders(coins, since=SWITCH):
     without liquidations stops there)."""
     return {s for s, r in coins.items()
             if np.any(((r["leverage"] != 0) | (r["returns"] <= -1))[r["days"] >= ms(since)])}
+
+
+def held_from_switch(markets, c, members, maxima):
+    """The coins that hold a position from SWITCH in any family member's book with Hyperliquid's terms off. With them
+    on, a coin can only hold fewer nights: the limit changes no position's sign, and a liquidated slot starts flat."""
+    return set().union(*(holders(basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None,
+                                        liquidate=False, hl=False, family=f)[2]) for f in backtest.FAMILY))
+
+
+def stale(listed):
+    """The keys of a Hyperliquid listing still under the old symbol map."""
+    return sorted(set(OLD_KEYS) & set(listed))
+
+
+def without_funding(held):
+    """The held coins' Hyperliquid names with no funding file pulled; an empty file counts as pulled."""
+    return sorted(hl_coin(s) for s in held if not (HL_FUNDING / f"{hl_coin(s)}.json").exists())
 
 
 def within(days, first, last):
@@ -308,16 +326,22 @@ def check():
     gated nights, the coins holding a position from SWITCH (the ones to pull funding for) and what they lack, and BTC
     through Hyperliquid's funding against backtest.py's check line."""
     c, members, markets, maxima = setup()
-    days, plain, coins = basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None, liquidate=False,
-                                hl=False)
+    days, plain, _ = basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None, liquidate=False, hl=False)
     reference_days, reference, _ = repick_basket(markets, c, members, FIRST, GATED[1], FEE)
     print(f"terms off against repick_read's basket, {within(days, *GATED).sum()} gated nights: largest daily "
           f"difference {np.abs(plain[within(days, *GATED)] - reference[within(reference_days, *GATED)]).max():.2e}")
-    held = sorted(holders(coins), key=hl_coin)
-    print(f"{len(held)} coins hold a position from {SWITCH} to {REPORTED[1]}: {' '.join(hl_coin(s) for s in held)}")
+    old = stale(hl_listings())
+    if old:
+        print("data/binance_um/hl_listings.json is still on the old symbol map, so the lists below are too; rename " +
+              ", ".join(f"{k} -> {binance_symbol(hl_coin(k))}" for k in old))
+    held = sorted(held_from_switch(markets, c, members, maxima), key=hl_coin)
+    silent = [hl_coin(s) for s in held if (HL_FUNDING / f"{hl_coin(s)}.json").exists() and
+              not markets[s].funding_count["hl"][markets[s].between(SWITCH, REPORTED[1])].any()]
+    print(f"{len(held)} coins hold a position from {SWITCH} to {REPORTED[1]} in some family member's book: "
+          f"{' '.join(hl_coin(s) for s in held)}")
     print(f"  without a maximum leverage on Hyperliquid: {', '.join(s for s in held if s not in maxima) or 'none'}; "
-          f"without Hyperliquid funding pulled: "
-          f"{', '.join(hl_coin(s) for s in held if markets[s].funding_count['hl'].max() == 0) or 'none'}")
+          f"without Hyperliquid funding pulled: {', '.join(without_funding(held)) or 'none'}; pulled, but no prints "
+          f"from {SWITCH} to {REPORTED[1]}: {', '.join(silent) or 'none'}")
     btc, coin = backtest.Market(), CoinMarket("BTCUSDT")
     if coin.funding_count["hl"].max() == 0:
         print("BTC through Hyperliquid's funding: no data/hl_funding/BTC.json yet (copy data/btc/hl_funding.json)")
@@ -335,14 +359,18 @@ def check():
 
 
 def preflight(markets, c, members, maxima):
-    """Refuse to start the read while a coin that holds a position from SWITCH has no maximum leverage on
-    Hyperliquid: the book would stop on it halfway. Returns the held coins, the ones that need hourly lows and
-    highs."""
-    held = holders(basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None, liquidate=False,
-                          hl=False)[2])
-    unlisted = sorted(held - set(maxima))
-    if unlisted:
-        raise SystemExit(f"no maximum leverage on Hyperliquid for {', '.join(unlisted)}, held from {SWITCH}")
+    """Refuse to start the read on inputs it can't use: a listing still keyed by the old symbol map, or a coin held
+    from SWITCH with no maximum leverage on Hyperliquid or no funding pulled. Returns the held coins, the ones that
+    need hourly lows and highs."""
+    old = stale(hl_listings())
+    if old:
+        raise SystemExit("data/binance_um/hl_listings.json is still on the old symbol map; rename " +
+                         ", ".join(f"{k} -> {binance_symbol(hl_coin(k))}" for k in old))
+    held = held_from_switch(markets, c, members, maxima)
+    unlisted, unpulled = sorted(held - set(maxima)), without_funding(held)
+    if unlisted or unpulled:
+        raise SystemExit(f"held from {SWITCH}: no maximum leverage on Hyperliquid for {', '.join(unlisted) or 'none'}; "
+                         f"no Hyperliquid funding pulled for {', '.join(unpulled) or 'none'}")
     return held
 
 

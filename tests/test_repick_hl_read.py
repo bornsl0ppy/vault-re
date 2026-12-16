@@ -1,11 +1,13 @@
 import re
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import repick_hl_read
 from backtest import FAMILY, ms
-from repick_hl_read import (GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, preflight, report, split,
-                            stopped, trade_limited, venue_funding)
+from repick_hl_read import (FEE, GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, preflight, report,
+                            split, stale, stopped, trade_limited, venue_funding)
 from repick_read import trade
 from rule import DAY
 
@@ -98,12 +100,13 @@ class Market:
         self.funding_count = {"hl": np.where(rng.random(n) < 0.01, 20, 24)}
         self.worst_fall = np.minimum(self.day_return, 0) - rng.exponential(0.05, n)
         self.worst_rise = np.maximum(self.day_return, 0) + rng.exponential(0.05, n)
+        self.family_trend = {}
 
     def between(self, first, last):
         return (self.days >= ms(first)) & (self.days <= ms(last))
 
     def x(self, volume, fast=48, slow=480):
-        return self.trend * fast / 48
+        return self.family_trend.get((fast, slow), self.trend) * fast / 48
 
 
 def made_up_read():
@@ -162,9 +165,48 @@ def test_a_liquidation_check_without_hourly_lows_and_highs_raises():
     assert returns.tolist() == [0.0, 0.0]
 
 
-def test_the_read_refuses_to_start_when_a_coin_held_from_the_switch_has_no_maximum_leverage():
-    markets, c, members, maxima = made_up_read()
-    preflight(markets, c, members, maxima)
+@pytest.fixture
+def prepared(tmp_path, monkeypatch):
+    """A made-up read whose inputs are ready: the listing on the fixed map and every held coin's funding pulled."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(repick_hl_read, "hl_listings", lambda: {"DOGSUSDT": (0, 1), "NEIROUSDT": (0, 1)})
+    (tmp_path / "data" / "hl_funding").mkdir(parents=True)
+    for i in range(13):
+        (tmp_path / "data" / "hl_funding" / f"C{i}.json").write_text("[]")
+    return made_up_read()
+
+
+def test_the_read_refuses_to_start_on_a_listing_still_keyed_by_the_old_symbol_map(prepared, monkeypatch):
+    assert stale({"1000NEIROUSDT": (0, 1), "ETHUSDT": (0, 1)}) == ["1000NEIROUSDT"]
+    monkeypatch.setattr(repick_hl_read, "hl_listings", lambda: {"1000NEIROUSDT": (0, 1), "ETHUSDT": (0, 1)})
+    with pytest.raises(SystemExit, match=r"1000NEIROUSDT -> NEIROUSDT") as refusal:
+        preflight(*prepared)
+    assert "DOGS" not in str(refusal.value)
+
+
+def test_the_read_refuses_to_start_when_a_held_coin_has_no_funding_file_but_takes_an_empty_one(prepared):
+    preflight(*prepared)
+    (Path("data/hl_funding") / "C3.json").unlink()
+    with pytest.raises(SystemExit, match=r"no Hyperliquid funding pulled for C3\b"):
+        preflight(*prepared)
+
+
+def test_the_read_refuses_to_start_when_a_coin_held_from_the_switch_has_no_maximum_leverage(prepared):
+    markets, c, members, maxima = prepared
     del maxima["C3USDT"]
     with pytest.raises(SystemExit, match="C3USDT"):
+        preflight(markets, c, members, maxima)
+
+
+def test_the_held_coins_are_those_of_every_family_member(prepared):
+    markets, c, members, maxima = prepared
+    members = {m: s | {"C0USDT"} if m <= "2023-11" else s - {"C0USDT"} for m, s in members.items()}
+    coin = markets["C0USDT"]
+    coin.trend = np.where(coin.days < ms("2023-12-05"), 1.0, -1.0)           # winds down, then closes on a flip
+    coin.family_trend[36, 480] = np.ones(len(coin.days))                     # winds down for good
+    alone = holders(basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None, liquidate=False,
+                           hl=False)[2])
+    assert "C0USDT" not in alone and "C0USDT" in preflight(markets, c, members, maxima)
+    del maxima["C0USDT"]
+    with pytest.raises(SystemExit, match="C0USDT"):
         preflight(markets, c, members, maxima)
