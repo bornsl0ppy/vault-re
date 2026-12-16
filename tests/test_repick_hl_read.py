@@ -6,8 +6,8 @@ import pytest
 
 import repick_hl_read
 from backtest import FAMILY, ms
-from repick_hl_read import (FEE, GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, preflight, report,
-                            split, stale, stopped, trade_limited, venue_funding)
+from repick_hl_read import (FEE, GATED, GUARD, REPORTED, RETURNS, SLOTS, basket, distance, holders, max_leverages,
+                            preflight, publish, report, split, stale, stopped, trade_limited, venue_funding)
 from repick_read import trade
 from rule import DAY
 
@@ -127,8 +127,9 @@ def test_the_read_reports_every_registered_line_on_made_up_markets():
     assert "2025-2 (54 nights)" in text
     assert re.search(r"liquidations: [1-9]", text) and "ruined on" not in text
     for label in ("K1 profitable", "K2 worst drawdown", "without the 5 best days", "P&L", "funding paid",
-                  "the limit bound", "liquidations", "gross exposure", "skew", "the limit at 2x", "no limit",
-                  "family at base costs", "on Binance funding", "reported 2025-08-24 to 2026-10-30", "== gates K1-K2"):
+                  "the limit bound", "liquidations", "gross exposure", "skew", "limit min(2x, max/2)", "no limit",
+                  "family at base costs", "on Binance funding", "reported 2025-08-24 to 2026-10-30",
+                  "reported 2025-08-24 to 2026-10-30: the limit bound", "== gates K1-K2"):
         assert label in text, label
 
 
@@ -210,3 +211,38 @@ def test_the_held_coins_are_those_of_every_family_member(prepared):
     del maxima["C0USDT"]
     with pytest.raises(SystemExit, match="C0USDT"):
         preflight(markets, c, members, maxima)
+
+
+def crashed(markets, day):
+    """Every coin long and moving 99% against itself on `day`: a ruin."""
+    for market in markets.values():
+        market.trend[(market.days >= ms(day) - 20 * DAY) & (market.days <= ms(day))] = 2.0
+        market.day_return[market.days == ms(day)] = -0.99
+        market.worst_fall[market.days == ms(day)] = -0.995
+
+
+@pytest.mark.parametrize("day", ["2023-06-10", "2024-02-01"])
+def test_a_book_ruined_before_the_gated_nights_or_on_the_first_reports_the_ruin_and_nothing_it_cannot_measure(day):
+    markets, c, members, maxima = made_up_read()
+    members = {m: {f"C{i}USDT" for i in range(12)} for m in members}
+    crashed(markets, day)
+    text = "\n".join(report(markets, c, members, maxima)[0])
+    assert f"ruined on {day}" in text and "FAIL  K1" in text and "FAIL  K2" in text
+    assert "family at base costs: 48/480h ruined" in text
+    assert not re.search(r"\bnan\b|\binf\b", text)
+
+
+def test_a_coin_whose_only_gated_night_closed_its_wind_down_is_still_listed():
+    markets, c, members, maxima = made_up_read()
+    members = {m: s | {"C0USDT"} if m <= "2024-01" else s - {"C0USDT"} for m, s in members.items()}
+    coin = markets["C0USDT"]
+    coin.trend = np.where(coin.days < ms(GATED[0]), 1.0, -1.0)
+    lines = report(markets, c, members, maxima)[0]
+    assert any(line.startswith("  C0 (C0USDT): ") and "over 0 held nights" in line for line in lines)
+
+
+def test_the_read_saves_its_returns_and_output_before_showing_anything(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    publish(["== a read", "K1 PASS"], (np.array([1, 2]), np.array([0.01, -0.02])))
+    assert GUARD.read_text() == "== a read\nK1 PASS\n" and capsys.readouterr().out == "== a read\nK1 PASS\n"
+    assert np.load(RETURNS)["returns"].tolist() == [0.01, -0.02]

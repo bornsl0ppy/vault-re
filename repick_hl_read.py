@@ -209,14 +209,14 @@ def shape(days, b):
     months, halves = periods(days, "month"), periods(days, "half")
     month_total = {m: compounded(b[months == m]) for m in np.unique(months)}
     best = max(month_total, key=month_total.get)
-    z = (b - b.mean()) / b.std()
+    z = (b - b.mean()) / b.std() if b.std() > 0 else None
+    tails = "" if z is None else f"skew {np.mean(z ** 3):+.2f}, kurtosis {np.mean(z ** 4):.1f}, "
     worst = np.sort(b)[:int(np.ceil(0.05 * len(b)))]
     return [f"without the 5 best days {compounded(np.sort(b)[:-5]) * 100:+.1f}%, without the best month ({best}) "
             f"{compounded(b[months != best]) * 100:+.1f}%",
             "half-years: " + ", ".join(f"{h} ({(halves == h).sum()} nights) {compounded(b[halves == h]) * 100:+.1f}%"
                                        for h in np.unique(halves)),
-            f"skew {np.mean(z ** 3):+.2f}, kurtosis {np.mean(z ** 4):.1f}, mean of the worst 5% of days ({len(worst)}) "
-            f"{worst.mean() * 100:+.2f}%"]
+            f"{tails}mean of the worst 5% of days ({len(worst)}) {worst.mean() * 100:+.2f}%"]
 
 
 def costs(coins, end, nights):
@@ -263,13 +263,27 @@ def limits(coins, end, days):
             f"{np.mean(coins_open > SLOTS):.1%} of nights"]
 
 
+def events(coins, first, last):
+    """How often from first to last the limit bound, a slot was liquidated, and a held night fell back to Binance's
+    funding."""
+    held = bound = gone = short = 0
+    for r in coins.values():
+        nights = within(r["days"], first, last)
+        held += (nights & (r["leverage"] != 0)).sum()
+        bound += (nights & r["bound"]).sum()
+        gone += (nights & r["liquidated"]).sum()
+        short += (nights & r["short"]).sum()
+    return (f"the limit bound on {bound} of {held} held coin-nights, {gone} liquidations, {short} held nights on "
+            f"Binance's funding for want of exactly 24 Hyperliquid prints")
+
+
 def by_coin(coins, end):
-    """A line per coin that held a position on the gated nights to `end`, worst first."""
+    """A line per coin that held a position, or closed one, on the gated nights to `end`, worst first."""
     rows = []
     for s, r in coins.items():
         nights = within(r["days"], GATED[0], end)
         held = nights & (r["leverage"] != 0)
-        if held.any():
+        if (held | (nights & (r["returns"] != 0))).any():
             share = r["returns"][nights].sum() / SLOTS
             rows.append((share, f"  {hl_coin(s)} ({s}): {share * 100:+.1f}% over {held.sum()} held nights; limit bound "
                                 f"{(nights & r['bound']).sum()}, liquidated {(nights & r['liquidated']).sum()}, on "
@@ -285,27 +299,38 @@ def report(markets, c, members, maxima):
     gated = within(days, *GATED)
     ruined = np.any(base[days <= ms(GATED[1])] <= -1)
     end = date(days[np.argmax(base <= -1)]) if ruined else GATED[1]
-    s = summary(base[gated])
+    drawdown_within = False
+    if not ruined:
+        s = summary(base[gated])
+        drawdown_within = -s["drawdown"] <= 2.5 * s["vol"]
     gates = {"K1 profitable at 4.5 and at 10 bps a side": compounded(base[gated]) > 0 and compounded(stress[gated]) > 0,
-             "K2 worst drawdown within 2.5 x vol, and never ruined": not ruined and -s["drawdown"] <= 2.5 * s["vol"]}
-    lines = [f"== +convexity's rule on the monthly re-picked list, on Hyperliquid's terms from {SWITCH} in one book "
-             f"from {FIRST}; gated {GATED[0]} to {GATED[1]} ({gated.sum()} nights)",
+             "K2 worst drawdown within 2.5 x vol, and never ruined": drawdown_within}
+    lines = [f"== +convexity's rule on the monthly re-picked list, on Hyperliquid's terms from {SWITCH} (leverage "
+             f"limit min(3x, half the coin's maximum)) in one book from {FIRST}; gated {GATED[0]} to {GATED[1]} "
+             f"({gated.sum()} nights)",
              described("basket, 4.5 bps a side", days, base, gated),
              described("basket, 10 bps a side", days, stress, gated)]
     lines += [f"  {'PASS' if ok else 'FAIL'}  {gate}" for gate, ok in gates.items()]
     lines.append("\n== reported, not gated" + (f", to the ruin on {end}" if ruined else ""))
     alive = within(days, GATED[0], end)
-    lines += shape(days[alive], base[alive]) + costs(coins, end, alive.sum()) + limits(coins, end, days[alive])
-    for label, ceiling in (("the limit at 2x", 2.0), ("no limit", None)):
+    if alive.any():
+        lines += shape(days[alive], base[alive]) + costs(coins, end, alive.sum()) + limits(coins, end, days[alive])
+    else:
+        lines.append(f"nothing to report on the gated nights: the book was ruined on {end}, before them")
+    for label, ceiling in (("limit min(2x, max/2)", 2.0), ("no limit", None)):
         lines.append(described(f"basket, {label}", days,
                                basket(markets, c, members, maxima, REPORTED[1], ceiling=ceiling)[1], gated))
-    family = {f: compounded(basket(markets, c, members, maxima, REPORTED[1], family=f)[1][gated])
-              for f in backtest.FAMILY}
-    lines.append("family at base costs: " + ", ".join(f"{f}/{w}h {v * 100:+.0f}%" for (f, w), v in family.items()))
+    family = {f: basket(markets, c, members, maxima, REPORTED[1], family=f)[1] for f in backtest.FAMILY}
+    lines.append("family at base costs: " + ", ".join(
+        f"{f}/{w}h " + ("ruined" if np.any(r[days <= ms(GATED[1])] <= -1) else f"{compounded(r[gated]) * 100:+.0f}%")
+        for (f, w), r in family.items()))
     lines.append(described("basket on Binance funding", days,
                            basket(markets, c, members, maxima, REPORTED[1], hl=False)[1], gated))
     lines += by_coin(coins, end)
     lines.append(described(f"reported {REPORTED[0]} to {REPORTED[1]}", days, base, within(days, *REPORTED)))
+    stop = date(days[np.argmax(base <= -1)]) if np.any(base <= -1) else REPORTED[1]
+    if stop >= REPORTED[0]:
+        lines.append(f"reported {REPORTED[0]} to {REPORTED[1]}: " + events(coins, REPORTED[0], stop))
     failed = [g for g, ok in gates.items() if not ok]
     lines.append("\n== gates K1-K2: " + ("both pass" if not failed else "failed: " + "; ".join(failed)))
     return lines, (days, base)
@@ -380,12 +405,17 @@ def read():
     c, members, markets, maxima = setup()
     for symbol in preflight(markets, c, members, maxima):
         markets[symbol].load_ranges(RANGES_END)
+    publish(*report(markets, c, members, maxima))
+
+
+def publish(lines, saved):
+    """The read's daily returns and its output, which is the guard against a second read, written before anything is
+    shown: nothing is seen before the guard exists, and a read that fails before this point can run again."""
+    days, returns = saved
     GUARD.parent.mkdir(parents=True, exist_ok=True)
-    GUARD.write_text("read started\n")
-    lines, (days, returns) = report(markets, c, members, maxima)
     np.savez(RETURNS, days=days, returns=returns)
-    print("\n".join(lines))
     GUARD.write_text("\n".join(lines) + "\n")
+    print("\n".join(lines))
 
 
 if __name__ == "__main__":
