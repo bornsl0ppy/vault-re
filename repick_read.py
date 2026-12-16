@@ -6,6 +6,7 @@ compares with holding BTC instead. Read-only.
     python repick_read.py read      # the one read; refuses a rerun
 """
 import datetime as dt
+import json
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ import backtest
 import binance_archive
 from backtest import STEP, compounded, line, ms, periods, run, summary
 from coins_read import CoinMarket, holding, mixed, sharpe
-from grid_backtest import hl_listings
+from grid_backtest import binance_symbol, hl_listings
 from rule import DAY
 
 SLOTS, KEEP, LISTED_DAYS, WINDOW_DAYS = 10, 15, 60, 30
@@ -62,9 +63,10 @@ def month(t):
     return dt.datetime.fromtimestamp(t / 1000, dt.timezone.utc).strftime("%Y-%m")
 
 
-def lists():
-    """Each month's members, re-picked at 00:00 UTC on its first day, from 2021-01 to 2026-09."""
-    listed = hl_listings()
+def lists(until=SEEN[1], listed=None):
+    """Each month's members, re-picked at 00:00 UTC on its first day, from 2021-01 to the month of `until`. listed:
+    when each coin traded on Hyperliquid, keyed by Binance symbol; hl_listings() if None."""
+    listed = hl_listings() if listed is None else listed
     volumes = {}
     for symbol in binance_archive.coins():
         if symbol == "BTCUSDT":
@@ -75,10 +77,11 @@ def lists():
             volumes[symbol] = (bars["open_time"], np.concatenate([[0.0], np.cumsum(bars["quote_volume"])]),
                                bars["open_time"][traded[0]], bars["open_time"][traded[-1]])
     out, current = {}, set()
-    starts = [dt.datetime(y, m, 1, tzinfo=dt.timezone.utc) for y in range(2021, 2027) for m in range(1, 13)]
+    starts = [dt.datetime(y, m, 1, tzinfo=dt.timezone.utc)
+              for y in range(2021, int(until[:4]) + 1) for m in range(1, 13)]
     for start in starts:
         t = int(start.timestamp() * 1000)
-        if t > ms(SEEN[1]):
+        if t > ms(until):
             break
         volume = {}
         for symbol, (times, total, first, last) in volumes.items():
@@ -126,10 +129,18 @@ def describe(members):
               for k in ("2021-01", "2022-05", "2023-06", "2024-06", "2025-08", "2026-09") if k in members]]
 
 
+def unmapped(universe, symbols):
+    """The Hyperliquid perps (rows of its meta universe) whose Binance symbol under the map isn't among `symbols`."""
+    return sorted(row["name"] for row in universe if binance_symbol(row["name"]) not in symbols)
+
+
 def check():
-    """The lists (volume only, no returns), and BTC through `trade` with every night a member against the engine."""
+    """The lists (volume only, no returns), the Hyperliquid perps the symbol map finds no Binance coin for, and BTC
+    through `trade` with every night a member against the engine."""
     c, members, markets = setup()
     print("\n".join(describe(members)))
+    missing = unmapped(json.load(open("data/hl_meta_universe.json")), set(binance_archive.coins()))
+    print(f"{len(missing)} Hyperliquid perps with no Binance coin under the symbol map: {', '.join(missing)}")
     btc = markets["BTCUSDT"]
     mask = btc.between("2019-10-15", GATED[1]) & np.isfinite(btc.x("perp"))
     engine, _ = run(btc, c, mask, "perp", "binance", FEE)

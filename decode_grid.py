@@ -17,10 +17,17 @@ from pull import signed
 
 HOUR = 3_600_000
 LADDER_WINDOW = 10 * 60_000                   # buy orders placed this soon after an entry belong to its ladder
+KINDS = ("Open Long", "Close Long", "Settlement")       # a delisting settles an open long
 
 
 def long_fills(name):
-    return [f for f in json.load(open(f"data/{name}/fills_ordered.json")) if f["dir"] in ("Open Long", "Close Long")]
+    """The vault's fills, every one opening, closing or settling a long. Any other kind (a liquidation, a short)
+    raises, rather than leave a deal open unseen."""
+    fills = json.load(open(f"data/{name}/fills_ordered.json"))
+    other = {f["dir"] for f in fills} - set(KINDS)
+    if other:
+        raise ValueError(f"fills of a kind the decoder doesn't handle: {', '.join(sorted(other))}")
+    return fills
 
 
 def account_values(details):

@@ -27,7 +27,14 @@ CONTEXT.md. Results: FINDINGS.md.
 9. Cold Process's grid on Binance minutes: `python binance_archive.py hourly` (every USDT perp's hourly klines,
    delisted included; minute files and funding come on demand, ~10 GB), then `python grid_backtest.py check`
    (the vault's own deals replayed), `fit` (selection rules against its picks), `seen` (the rule over its months);
-   `holdout` was read on 2026-11-24 and refuses a rerun
+   `holdout` was read on 2026-11-24 and refuses a rerun; `report` reprints its report from the saved deals into
+   `grid_holdout_report2.out`
 10. `python charts.py`: the two charts in the README, after steps 6 and 9
 11. `python coins_read.py check|read` and `python repick_read.py check|read`: the BTC rule on other coins; both
     reads were done 2026-11-25 and 11-27 and refuse a rerun
+12. The re-picked list on Hyperliquid's terms: `python repick_hl_read.py check` names the coins that hold a position
+    from 2024-02-01; `python pull.py hl-funding-batch 2024-01-31 --until 2026-11-01 COIN...` pulls their hourly
+    funding into `data/hl_funding/` (add BTC, or copy `data/btc/hl_funding.json` there as `BTC.json`, for check's
+    BTC line); `check` again, then `python repick_hl_read.py read`. The read refuses to start while
+    `hl_listings.json` is keyed by the old symbol map or a held coin has no funding file, fetches the held coins'
+    hourly highs and lows, is read once and refuses a rerun

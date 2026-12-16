@@ -123,6 +123,16 @@ def hourly(symbol):
     return dict(np.load(path))
 
 
+def hourly_range(symbol):
+    """Hourly high and low over the coin's whole life, cached beside the closes."""
+    path = ROOT / "1h_range" / f"{symbol}.npz"
+    if not path.exists():
+        keys = [k for k in listing(f"data/futures/um/monthly/klines/{symbol}/1h/", "Key") if k.endswith(".zip")]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(path, **klines(fetch_all(keys), {"high": 2, "low": 3}))
+    return dict(np.load(path))
+
+
 def minutes(symbol, month):
     """One month (YYYY-MM) of minute high, low and close; daily files when the monthly one isn't out yet."""
     path = ROOT / "1m" / symbol / f"{month}.npz"

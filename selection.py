@@ -13,13 +13,15 @@ from pathlib import Path
 
 import numpy as np
 
+from decode_grid import long_fills
+
 HOUR = 3_600_000
 FRESH_HOURS = 6
 BAR = 4 * HOUR
 NEVER = {"BTC", "ETH", "SOL"}
 
 name = sys.argv[1]
-fills = [f for f in json.load(open(f"data/{name}/fills_ordered.json")) if f["dir"] in ("Open Long", "Close Long")]
+fills = long_fills(name)
 series = {}
 for path in Path("data/candles_4h").glob("*.json"):
     rows = json.load(open(path))

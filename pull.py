@@ -13,11 +13,14 @@ APIs (Hyperliquid info, Binance). Read-only, no keys.
     python pull.py klines spot BTCUSDT 1h 2025-01-01 data/btc/spot_1h.json           # Binance; perp for USDT-M
     python pull.py funding BTCUSDT 2025-01-01 data/btc/funding.json                  # Binance USDT-M prints
     python pull.py hl-funding BTC 2023-05-01 data/btc/hl_funding.json                # Hyperliquid hourly prints
+    python pull.py hl-funding-batch 2024-01-31 --until 2026-11-01 kPEPE ETH ...      # -> data/hl_funding/COIN.json
 """
 import datetime as dt
+import http.client
 import json
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -32,11 +35,31 @@ VAULTS = {"convexity": "0x5661a070eb13c7c55ac3210b2447d4bea426cbf5",
           "citadel": "0xda51323fe9800c8365646ad5c7ade0dd17fdc167"}
 KLINES = {"spot": "https://api.binance.com/api/v3/klines", "perp": "https://fapi.binance.com/fapi/v1/klines"}
 FUNDING = "https://fapi.binance.com/fapi/v1/fundingRate"
+RETRIED = (429, 502, 503, 504)                       # rate limit and gateway errors; a 500 fails at once
+
+
+def ms(day):
+    return int(dt.datetime.fromisoformat(day).replace(tzinfo=dt.timezone.utc).timestamp() * 1000)
 
 
 def info(body):
     req = urllib.request.Request(INFO, data=json.dumps(body).encode(), headers={"content-type": "application/json"})
     return json.load(urllib.request.urlopen(req, timeout=60))
+
+
+def asked(body, tries=6):
+    """info(body), asked again after a growing pause on a rate limit or gateway error (RETRIED), a timeout or a
+    dropped connection; any other error fails at once."""
+    for attempt in range(tries):
+        try:
+            return info(body)
+        except (urllib.error.URLError, TimeoutError, ConnectionResetError) as error:
+            passing = (TimeoutError, ConnectionResetError)
+            again = (isinstance(error, urllib.error.HTTPError) and error.code in RETRIED or
+                     isinstance(error, passing) or isinstance(getattr(error, "reason", None), passing))
+            if attempt == tries - 1 or not again:
+                raise
+            time.sleep(2 ** attempt)
 
 
 def fills(user):
@@ -163,23 +186,59 @@ def candles(coin, interval, since):
     return [out[t] for t in sorted(out)]
 
 
-def hl_funding(coin, since):
-    """Hyperliquid's hourly funding prints for a coin from since (ms) to now, 500 per answer."""
+def hl_funding(coin, since, until=None):
+    """Hyperliquid's hourly funding prints for a coin from since to until (ms, both included; now if None), 500 per
+    answer. An empty answer (a coin with no prints in the window) gives an empty list."""
     out = {}
-    while True:
-        page = info({"type": "fundingHistory", "coin": coin, "startTime": since})
+    while until is None or since <= until:
+        body = {"type": "fundingHistory", "coin": coin, "startTime": since}
+        page = asked(body if until is None else body | {"endTime": until})
         time.sleep(1.0)
-        for row in page:
+        if page is not None and not isinstance(page, list):
+            raise ValueError(f"{coin}: not a list of prints: {str(page)[:200]}")
+        for row in page or []:
             out[row["time"]] = row
-        if len(page) < 500:
-            return [out[t] for t in sorted(out)]
+        if len(page or []) < 500 or max(out) < since:
+            break
         since = max(out) + 1
+    return [out[t] for t in sorted(out)]
+
+
+def hl_funding_batch(coins, since, until=None, folder=Path("data/hl_funding")):
+    """Each coin's prints into folder/COIN.json, skipping coins already there. A file appears whole or not at all;
+    a coin whose pull fails gets none, and the failures are returned."""
+    folder.mkdir(parents=True, exist_ok=True)
+    failed = {}
+    for coin in coins:
+        path = folder / f"{coin}.json"
+        if path.exists():
+            continue
+        try:
+            rows = hl_funding(coin, since, until)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            failed[coin] = f"{type(error).__name__}: {error}"
+            continue
+        part = path.with_suffix(".json.part")
+        part.write_text(json.dumps(rows))
+        part.replace(path)
+        print(f"{coin}: {len(rows)} prints -> {path}", file=sys.stderr, flush=True)
+    return failed
+
+
+def batch_args(args):
+    """hl-funding-batch's SINCE [--until DATE] COIN...: the start and end in ms (None: now), and the coins."""
+    if not args:
+        raise SystemExit("usage: pull.py hl-funding-batch SINCE [--until DATE] COIN...")
+    since, rest, until = args[0], args[1:], None
+    if rest[:1] == ["--until"]:
+        until, rest = ms(rest[1]), rest[2:]
+    if not rest:
+        raise SystemExit("usage: pull.py hl-funding-batch SINCE [--until DATE] COIN...")
+    return ms(since), until, rest
 
 
 if __name__ == "__main__":
     kind, args = sys.argv[1], sys.argv[2:]
-    def ms(day):
-        return int(dt.datetime.fromisoformat(day).replace(tzinfo=dt.timezone.utc).timestamp() * 1000)
     if kind == "fills":
         data, breaks = chained(fills(VAULTS[args[0]]))
         out = f"data/{args[0]}/fills_ordered.json"
@@ -220,6 +279,10 @@ if __name__ == "__main__":
     elif kind == "funding":
         symbol, since, out = args
         data = binance(FUNDING, {"symbol": symbol, "startTime": ms(since)}, lambda r: r["fundingTime"])
+    elif kind == "hl-funding-batch":
+        since, until, coins = batch_args(args)
+        failed = hl_funding_batch(coins, since, until)
+        raise SystemExit("\n".join(f"{coin}: {error}" for coin, error in failed.items()) or None)
     else:
         coin, since, out = args
         data = hl_funding(coin, ms(since))

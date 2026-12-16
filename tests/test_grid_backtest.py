@@ -1,6 +1,10 @@
+import pickle
+
 import pytest
 
-from grid_backtest import CAP, DEPTHS, ENTRY, FIRST_RUNG, MINUTE, TAKE_PROFIT, UNWIND_HOURS, Costs, deal
+import grid_backtest
+from grid_backtest import (CAP, DAY, DEPTHS, ENTRY, FIRST_RUNG, HOLDOUT, MINUTE, TAKE_PROFIT, UNWIND_HOURS, Costs,
+                           binance_symbol, deal, hl_coin, ms, pnl_lines, report)
 
 FREE = Costs(taker=0.0, maker=0.0)
 MIDNIGHT = 1_700_006_400_000
@@ -88,3 +92,58 @@ def test_equity_is_marked_at_each_utc_midnight():
     path = [(MIDNIGHT - MINUTE, 100.5, 99.5, 99.0), (MIDNIGHT, 100.5, 99.5, 100.0)]
     out = deal(path, MIDNIGHT - 2 * MINUTE, 100.0, 1.0, "hold", FREE, until=MIDNIGHT + MINUTE)
     assert out["marks"] == [(MIDNIGHT, pytest.approx(1 - ENTRY * 0.01))]
+
+
+@pytest.mark.parametrize("coin, symbol", [("kDOGS", "DOGSUSDT"), ("kNEIRO", "NEIROUSDT"), ("JELLY", "JELLYJELLYUSDT"),
+                                          ("kPEPE", "1000PEPEUSDT"), ("ETH", "ETHUSDT")])
+def test_hyperliquid_names_and_binance_symbols_map_both_ways(coin, symbol):
+    assert binance_symbol(coin) == symbol
+    assert hl_coin(symbol) == coin
+
+
+def finished(start, end, before, equity, exit, marks=()):
+    """A deal as run() returns it, made up."""
+    return {"exit": exit, "end": end, "equity": equity, "rungs": 0, "peak": ENTRY, "fees": 0.0, "funding": 0.0,
+            "lowest": min(before, equity), "marks": list(marks), "quantity": 0.0, "coin": "LUNAUSDT", "start": start,
+            "before": before, "entry": 1.0}
+
+
+def ruined_runs():
+    start = HOLDOUT[0]
+    centre = [finished(start, start + DAY, 1.0, 1.01, "take-profit"),
+              finished(start + 2 * DAY, start + 4 * DAY, 1.01, -0.05, "ruin", marks=[(start + 3 * DAY, 0.6)])]
+    return {"centre": centre, "hold": [finished(start, ms("2022-05-11"), 1.0, -0.2, "ruin")],
+            "stop": [finished(start, start + DAY, 1.0, 0.9, "stop")]}, centre
+
+
+@pytest.fixture
+def no_market(monkeypatch):
+    """No market data, and no alpha references wanted: both runs that use this were ruined."""
+    monkeypatch.setattr(grid_backtest, "references", lambda days: pytest.fail("references read for a ruined run"))
+    monkeypatch.setattr(grid_backtest, "market", lambda: {"names": [], "first": [], "last": []})
+
+
+def test_a_run_ruined_on_its_second_deal_reports_ruined_where_nothing_is_left_to_measure(no_market):
+    text = report(*ruined_runs(), *HOLDOUT)
+    assert "nan" not in text
+    assert "Sharpe ruined, vol ruined" in text and "G1 alpha over B and A, its DSR and luck bar: ruined" in text
+    assert "G5 FAIL" in text and "G3 FAIL" in text
+    assert "2020H1 -100%, 2020H2 ruined" in text
+    assert "by year: 2020 -100%, 2021 ruined" in text
+    assert "0.5 deals a day" in text and "in a deal 75% of the time" in text
+    assert "FTX: ruined" in text.split("crash weeks, hold:")[1]
+
+
+def test_the_report_mode_reprints_the_saved_holdout_beside_the_read(tmp_path, monkeypatch, no_market):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data" / "cold_process").mkdir(parents=True)
+    pickle.dump(ruined_runs(), open(tmp_path / "data" / "cold_process" / "grid_holdout_deals.pkl", "wb"))
+    grid_backtest.reprint()
+    assert "ruined" in (tmp_path / "data" / "cold_process" / "grid_holdout_report2.out").read_text()
+    assert not (tmp_path / "data" / "cold_process" / "grid_holdout.out").exists()
+
+
+def test_the_check_prints_the_deals_p_and_l_summed_and_compounded():
+    summed, compounded = pnl_lines([0.1, 0.1], [0.1, -0.5])
+    assert summed.endswith("vault +20.0% (realized, before fees), engine -40.0%")
+    assert compounded.endswith("vault +21.0%, engine -45.0%")
