@@ -119,7 +119,8 @@ def ruined_runs():
 
 @pytest.fixture
 def no_market(monkeypatch):
-    monkeypatch.setattr(grid_backtest, "references", lambda days: (np.zeros(len(days) - 1), np.zeros(len(days) - 1)))
+    """No market data, and no alpha references wanted: both runs that use this were ruined."""
+    monkeypatch.setattr(grid_backtest, "references", lambda days: pytest.fail("references read for a ruined run"))
     monkeypatch.setattr(grid_backtest, "market", lambda: {"names": [], "first": [], "last": []})
 
 

@@ -456,14 +456,15 @@ def crash_weeks(deals, s):
 
 def report(runs, stress, start, end):
     centre = summary(runs["centre"], start, end)
-    b, a = references(centre["days"])
-    alpha, exposures = stats.alpha(centre["returns"], [b, a])
-    deflated = {n: stats.deflated_sharpe(alpha, n) for n in (TRIALS, 100, 5)}
+    ruined = centre["ruin"]
+    if not ruined:
+        b, a = references(centre["days"])
+        alpha, exposures = stats.alpha(centre["returns"], [b, a])
+        deflated = {n: stats.deflated_sharpe(alpha, n) for n in (TRIALS, 100, 5)}
     halves = half_years(centre, start, end)
     no_days, no_month, best_month = without_best(centre)
     stressed = summary(stress, start, end)
     totals = {name: summary(deals, start, end) for name, deals in runs.items()}
-    ruined = centre["ruin"]
     profitable = [g != "ruined" and g > 0 for g in halves.values()]
     gates = {"G1": not ruined and deflated[TRIALS]["dsr"] >= 0.80, "G2": stressed["total"] > 0,
              "G3": np.mean(profitable) >= 0.55,
