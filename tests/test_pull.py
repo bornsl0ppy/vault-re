@@ -1,3 +1,4 @@
+import http.client
 import json
 import urllib.error
 
@@ -49,3 +50,49 @@ def test_the_batch_command_takes_a_start_an_optional_end_and_the_coins():
     assert pull.batch_args(["2024-01-31", "BTC"]) == (pull.ms("2024-01-31"), None, ["BTC"])
     with pytest.raises(SystemExit):
         pull.batch_args(["2024-01-31", "--until", "2026-11-01"])
+    with pytest.raises(SystemExit):
+        pull.batch_args([])
+
+
+def answers(monkeypatch, *outcomes):
+    """info() answering with each outcome in turn (an exception is raised), and the bodies it was asked."""
+    asked, left = [], list(outcomes)
+
+    def info(body):
+        asked.append(body)
+        outcome = left.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(pull, "info", info)
+    return asked
+
+
+def test_funding_asks_again_on_a_gateway_error_or_a_dropped_connection_but_not_on_a_500(monkeypatch, quick):
+    row = {"time": 1000, "fundingRate": "0.0001"}
+    asked = answers(monkeypatch, urllib.error.HTTPError(pull.INFO, 503, "Unavailable", {}, None),
+                    http.client.RemoteDisconnected("closed"), urllib.error.URLError(ConnectionResetError()), [row])
+    assert pull.hl_funding("BTC", 0) == [row] and len(asked) == 4
+    asked = answers(monkeypatch, urllib.error.HTTPError(pull.INFO, 500, "Internal Server Error", {}, None), [row])
+    with pytest.raises(urllib.error.HTTPError):
+        pull.hl_funding("BAD", 0)
+    assert len(asked) == 1
+
+
+def test_the_pull_stops_at_its_inclusive_end_and_on_a_full_page_that_brings_nothing_new(monkeypatch, quick):
+    page = [{"time": t, "fundingRate": "0.0"} for t in range(500)]
+    asked = answers(monkeypatch, page)
+    assert len(pull.hl_funding("BTC", 0, until=499)) == 500 and len(asked) == 1
+    asked = answers(monkeypatch, page, page)
+    assert len(pull.hl_funding("BTC", 0)) == 500 and len(asked) == 2
+
+
+def test_the_batch_finishes_the_other_coins_after_a_dropped_connection_or_a_garbled_answer(tmp_path, monkeypatch,
+                                                                                           quick):
+    row = {"time": 1000, "fundingRate": "0.0001"}
+    answers(monkeypatch, *[ConnectionResetError()] * 6, json.JSONDecodeError("garbled", "", 0),
+            http.client.IncompleteRead(b""), [row])
+    failed = pull.hl_funding_batch(["RESET", "GARBLED", "CUT", "FINE"], 0, 5000, tmp_path)
+    assert sorted(failed) == ["CUT", "GARBLED", "RESET"]
+    assert json.loads((tmp_path / "FINE.json").read_text()) == [row]

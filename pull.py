@@ -16,6 +16,7 @@ APIs (Hyperliquid info, Binance). Read-only, no keys.
     python pull.py hl-funding-batch 2024-01-31 --until 2026-11-01 kPEPE ETH ...      # -> data/hl_funding/COIN.json
 """
 import datetime as dt
+import http.client
 import json
 import sys
 import time
@@ -34,6 +35,7 @@ VAULTS = {"convexity": "0x5661a070eb13c7c55ac3210b2447d4bea426cbf5",
           "citadel": "0xda51323fe9800c8365646ad5c7ade0dd17fdc167"}
 KLINES = {"spot": "https://api.binance.com/api/v3/klines", "perp": "https://fapi.binance.com/fapi/v1/klines"}
 FUNDING = "https://fapi.binance.com/fapi/v1/fundingRate"
+RETRIED = (429, 502, 503, 504)                       # rate limit and gateway errors; a 500 fails at once
 
 
 def ms(day):
@@ -46,14 +48,16 @@ def info(body):
 
 
 def asked(body, tries=6):
-    """info(body), asked again after a growing pause when rate-limited (HTTP 429) or timed out."""
+    """info(body), asked again after a growing pause on a rate limit or gateway error (RETRIED), a timeout or a
+    dropped connection; any other error fails at once."""
     for attempt in range(tries):
         try:
             return info(body)
-        except (urllib.error.URLError, TimeoutError) as error:
-            limited = isinstance(error, urllib.error.HTTPError) and error.code == 429
-            late = isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
-            if attempt == tries - 1 or not (limited or late):
+        except (urllib.error.URLError, TimeoutError, ConnectionResetError) as error:
+            passing = (TimeoutError, ConnectionResetError)
+            again = (isinstance(error, urllib.error.HTTPError) and error.code in RETRIED or
+                     isinstance(error, passing) or isinstance(getattr(error, "reason", None), passing))
+            if attempt == tries - 1 or not again:
                 raise
             time.sleep(2 ** attempt)
 
@@ -183,10 +187,10 @@ def candles(coin, interval, since):
 
 
 def hl_funding(coin, since, until=None):
-    """Hyperliquid's hourly funding prints for a coin from since to until (ms; now if None), 500 per answer. An empty
-    answer (a coin with no prints in the window) gives an empty list."""
+    """Hyperliquid's hourly funding prints for a coin from since to until (ms, both included; now if None), 500 per
+    answer. An empty answer (a coin with no prints in the window) gives an empty list."""
     out = {}
-    while True:
+    while until is None or since <= until:
         body = {"type": "fundingHistory", "coin": coin, "startTime": since}
         page = asked(body if until is None else body | {"endTime": until})
         time.sleep(1.0)
@@ -194,9 +198,10 @@ def hl_funding(coin, since, until=None):
             raise ValueError(f"{coin}: not a list of prints: {str(page)[:200]}")
         for row in page or []:
             out[row["time"]] = row
-        if len(page or []) < 500:
-            return [out[t] for t in sorted(out)]
+        if len(page or []) < 500 or max(out) < since:
+            break
         since = max(out) + 1
+    return [out[t] for t in sorted(out)]
 
 
 def hl_funding_batch(coins, since, until=None, folder=Path("data/hl_funding")):
@@ -210,8 +215,8 @@ def hl_funding_batch(coins, since, until=None, folder=Path("data/hl_funding")):
             continue
         try:
             rows = hl_funding(coin, since, until)
-        except (urllib.error.URLError, TimeoutError, ValueError) as error:
-            failed[coin] = str(error)
+        except (OSError, http.client.HTTPException, ValueError) as error:
+            failed[coin] = f"{type(error).__name__}: {error}"
             continue
         part = path.with_suffix(".json.part")
         part.write_text(json.dumps(rows))
@@ -222,6 +227,8 @@ def hl_funding_batch(coins, since, until=None, folder=Path("data/hl_funding")):
 
 def batch_args(args):
     """hl-funding-batch's SINCE [--until DATE] COIN...: the start and end in ms (None: now), and the coins."""
+    if not args:
+        raise SystemExit("usage: pull.py hl-funding-batch SINCE [--until DATE] COIN...")
     since, rest, until = args[0], args[1:], None
     if rest[:1] == ["--until"]:
         until, rest = ms(rest[1]), rest[2:]
