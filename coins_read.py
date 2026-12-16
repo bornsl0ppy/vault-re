@@ -27,15 +27,16 @@ MISSING_FUNDING = 1e-4                       # per 8 h, for a month without prin
 TRIALS = 275
 GUARD = Path("data/coins/read.out")
 HL_FUNDING = Path("data/hl_funding")
-RANGES_UNTIL = "2026-11-25"                  # no hourly high or low after this day is read
+RANGES_UNTIL = "2026-11-25"                  # by default no hourly high or low after this day is read
 
 
 class CoinMarket(backtest.Market):
     """backtest.Market's nights for one Binance USDT perp from the public archive: perp closes and quote volume on a
     gapless hourly clock, Binance funding, and Hyperliquid's where pulled. The coin's life ends at its last hour with
-    volume. With `ranges`, also each night's worst fall and rise between fills, from hourly lows and highs."""
+    volume. load_ranges() adds each night's worst fall and rise between fills, from hourly lows and highs."""
 
-    def __init__(self, symbol, ranges=False):
+    def __init__(self, symbol):
+        self.symbol = symbol
         bars = binance_archive.hourly(symbol)
         traded = np.flatnonzero(bars["quote_volume"] > 0)
         life = slice(traded[0], traded[-1] + 1)
@@ -66,8 +67,7 @@ class CoinMarket(backtest.Market):
                                                     np.array(rates + [MISSING_FUNDING] * len(made_up))[order])}
         self.funding["hl"], count = self.hyperliquid(opens, symbol)
         self.funding_count = {"hl": count}
-        if ranges:
-            self.worst_fall, self.worst_rise = self.extremes(opens, binance_archive.hourly_range(symbol))
+        self.worst_fall = self.worst_rise = None
         month_ago = np.where(self.signal >= 720, self.signal - 720, 0)
         self.momentum = np.where(self.signal >= 720, np.sign(self.close[self.signal] / self.close[month_ago] - 1), np.nan)
         self.trends = {}
@@ -85,18 +85,23 @@ class CoinMarket(backtest.Market):
         rates = np.array([float(p["fundingRate"]) for p in prints])
         return self.day_funding(opens, times, rates), self.day_funding(opens, times, np.ones(len(times))).astype(int)
 
-    def extremes(self, opens, bars):
-        """Each night's worst fall and worst rise from its fill price, on the lows and highs of the 24 bars after the
-        fill bar. The bars are placed on the closes' clock by open time; an hour without one moves at its close, and a
-        bar past the last close or after RANGES_UNTIL is never read."""
+    def load_ranges(self, until=RANGES_UNTIL):
+        """Each night's worst fall and worst rise from its fill price (worst_fall, worst_rise), on the lows and highs
+        of the 24 bars after the fill bar; fetched the first time. The bars are placed on the closes' clock by open
+        time; an hour without one moves at its close, and a bar past the last close or after the day `until` (None:
+        no cutoff) is never read."""
+        bars = binance_archive.hourly_range(self.symbol)
+        opens = self.first_open + np.arange(len(self.close)) * HOUR
         times = bars["open_time"]
-        keep = (times >= opens[0]) & (times <= opens[-1]) & (times < backtest.ms(RANGES_UNTIL) + DAY)
+        keep = (times >= opens[0]) & (times <= opens[-1])
+        if until is not None:
+            keep &= times < backtest.ms(until) + DAY
         at = (times[keep] - opens[0]) // HOUR
         high, low = self.close.copy(), self.close.copy()
         high[at], low[at] = bars["high"][keep], bars["low"][keep]
         after = self.fill[:, None] + np.arange(1, 25)
         entry = self.close[self.fill]
-        return low[after].min(axis=1) / entry - 1, high[after].max(axis=1) / entry - 1
+        self.worst_fall, self.worst_rise = low[after].min(axis=1) / entry - 1, high[after].max(axis=1) / entry - 1
 
     def live(self, first, last):
         """Nights between first and last whose inputs all exist."""

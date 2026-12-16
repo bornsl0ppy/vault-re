@@ -103,7 +103,9 @@ def test_a_nights_extremes_come_from_the_24_bars_after_its_fill_and_no_others(tm
     high[at(fill + 25 * HOUR)] = 300.0                  # the first of night 3
     low[times > opens[-1]] = 1.0
     ranges(tmp_path, times, high, low)
-    m = CoinMarket("FOOUSDT", ranges=True)
+    m = CoinMarket("FOOUSDT")
+    assert m.worst_fall is None and m.worst_rise is None
+    m.load_ranges()
     k = np.flatnonzero(m.days == T0 + 2 * DAY)[0]
     entry = m.close[m.fill]
     assert m.worst_fall[k] == pytest.approx(60.0 / entry[k] - 1)
@@ -113,14 +115,23 @@ def test_a_nights_extremes_come_from_the_24_bars_after_its_fill_and_no_others(tm
     assert np.all(m.worst_fall > -0.6)
 
 
-def test_no_hourly_high_or_low_after_2026_11_25_is_read(tmp_path, monkeypatch):
+def test_hourly_highs_and_lows_are_read_to_the_end_of_a_given_day_by_default_2026_11_25_or_without_a_cutoff(
+        tmp_path, monkeypatch):
     start = 1_795_132_800_000                           # 2026-11-20 00:00 UTC
     opens = archive(tmp_path, monkeypatch, start=start)
     low = 100 + np.arange(len(opens)) / 10 - 0.05
     night = start + 5 * DAY                             # 2026-11-25: its bars run to 01:00 on the 26th
+    low[opens == night - 2 * HOUR] = 90.0
     low[opens == night + 23 * HOUR] = 80.0
     low[opens == night + 24 * HOUR] = 50.0
     ranges(tmp_path, opens, low + 0.1, low)
-    m = CoinMarket("FOOUSDT", ranges=True)
+    m = CoinMarket("FOOUSDT")
     k = np.flatnonzero(m.days == night)[0]
-    assert m.worst_fall[k] == pytest.approx(80.0 / m.close[m.fill[k]] - 1)
+    entry = m.close[m.fill]
+    m.load_ranges()
+    assert m.worst_fall[k] == pytest.approx(80.0 / entry[k] - 1)
+    m.load_ranges(None)
+    assert m.worst_fall[k] == pytest.approx(50.0 / entry[k] - 1)
+    m.load_ranges("2026-11-24")
+    assert m.worst_fall[k] == pytest.approx(m.close[m.fill[k] + 1] / entry[k] - 1)      # no bar read: the closes
+    assert m.worst_fall[k - 1] == pytest.approx(90.0 / entry[k - 1] - 1)

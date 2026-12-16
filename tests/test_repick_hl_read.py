@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from backtest import FAMILY, ms
-from repick_hl_read import (GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, preflight, priced,
-                            report, split, stopped, trade_limited, venue_funding)
+from repick_hl_read import (GATED, REPORTED, SLOTS, basket, distance, holders, max_leverages, preflight, report, split,
+                            stopped, trade_limited, venue_funding)
 from repick_read import trade
 from rule import DAY
 
@@ -144,16 +144,22 @@ def test_the_coins_holding_a_position_from_the_switch_include_one_winding_down()
     assert "C0USDT" in holders(coins) and "C12USDT" not in holders(coins)
 
 
-def test_every_coin_on_hyperliquids_terms_on_some_night_gets_its_hourly_ranges_held_or_not():
+def test_only_held_coins_need_hourly_ranges_and_a_held_coin_without_them_stops_the_book():
     markets, c, members, maxima = made_up_read()
-    markets["C11USDT"] = Market(11, last="2023-06-30")
-    del maxima["C10USDT"]
-    members = {m: s - {"C9USDT", "C10USDT"} if m >= "2023-01" else s for m, s in members.items()}
-    assert priced(markets, maxima) == {f"C{i}USDT" for i in range(13)} - {"C10USDT", "C11USDT"}
-    for symbol in ("C10USDT", "C11USDT"):
-        del markets[symbol].worst_fall, markets[symbol].worst_rise
+    members = {m: s - {"C9USDT"} if m >= "2023-01" else s for m, s in members.items()}
+    markets["C9USDT"].worst_fall = markets["C9USDT"].worst_rise = None
     _, _, coins = basket(markets, c, members, maxima, REPORTED[1])
-    assert "C9USDT" not in holders(coins)                  # flat from the switch, and still read for liquidations
+    assert "C9USDT" not in holders(coins)                  # flat from the switch: no ranges needed
+    markets["C3USDT"].worst_fall = markets["C3USDT"].worst_rise = None
+    with pytest.raises(ValueError, match="hourly lows and highs"):
+        basket(markets, c, members, maxima, REPORTED[1])
+
+
+def test_a_liquidation_check_without_hourly_lows_and_highs_raises():
+    with pytest.raises(ValueError, match="hourly lows and highs"):
+        trade_limited(np.ones(2), np.zeros(2), np.zeros(2), 0.0, np.ones(2, bool), liquidate=True)
+    returns, _, _, _ = trade_limited(np.zeros(2), np.zeros(2), np.zeros(2), 0.0, np.zeros(2, bool), liquidate=True)
+    assert returns.tolist() == [0.0, 0.0]
 
 
 def test_the_read_refuses_to_start_when_a_coin_held_from_the_switch_has_no_maximum_leverage():

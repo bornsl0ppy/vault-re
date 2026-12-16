@@ -28,6 +28,7 @@ GATED = ("2024-02-01", "2025-08-23")
 REPORTED = ("2025-08-24", "2026-10-30")
 HL_FEE, STRESS = 0.00045, 0.0010
 CEILING = 3.0                                  # the limit: the lower of this and half the coin's maximum leverage
+RANGES_END = "2026-10-31"                      # the reported period's last night ends on this day; no later bar is read
 GUARD = Path("data/coins/repick_hl.out")
 RETURNS = Path("data/coins/repick_hl_returns.npz")
 
@@ -70,6 +71,8 @@ def trade_limited(aim, day_return, funding, fee, member, limit=None, liquidate=F
             target, bound[n] = np.sign(target) * limit[n], True
         gain = target * (day_return[n] - funding[n]) - fee[n] * abs(target - held)
         if liquidate[n] and target != 0:
+            if fall is None or rise is None:
+                raise ValueError("a liquidation check needs the night's hourly lows and highs (CoinMarket.load_ranges)")
             against = -fall[n] if target > 0 else rise[n]
             liquidated[n] = gain <= -1 or against >= distance(abs(target), margin, target > 0)
         if liquidated[n]:
@@ -129,7 +132,7 @@ def basket(markets, c, members, maxima, last, fee=HL_FEE, ceiling=CEILING, liqui
         venue = days >= ms(SWITCH)
         funding, short = venue_funding(market, mask, venue & hl)
         limit, liquidating, margin = terms(maxima.get(symbol), venue, ceiling, liquidate)
-        fall, rise = (market.worst_fall[mask], market.worst_rise[mask]) if np.any(liquidating) else (None, None)
+        fall, rise = (None, None) if market.worst_fall is None else (market.worst_fall[mask], market.worst_rise[mask])
         returns, leverage, bound, liquidated = trade_limited(
             c["perp", family] * market.x("perp", *family)[mask], market.day_return[mask], funding,
             np.where(venue, fee, FEE), member, limit, liquidating, fall, rise, margin)
@@ -147,15 +150,11 @@ def basket(markets, c, members, maxima, last, fee=HL_FEE, ceiling=CEILING, liqui
     return days, stopped(total / SLOTS), coins
 
 
-def priced(markets, maxima):
-    """The coins on Hyperliquid's terms on some night, so liable to liquidation: listed there, with nights from
-    SWITCH. Each needs its hourly lows and highs, held or not."""
-    return {s for s, m in markets.items() if s in maxima and m.days[-1] >= ms(SWITCH)}
-
-
 def holders(coins, since=SWITCH):
-    """The coins holding a slot or a wind-down position on any night from `since`."""
-    return {s for s, r in coins.items() if np.any(r["leverage"][r["days"] >= ms(since)] != 0)}
+    """The coins holding a slot or a wind-down position on any night from `since`, or wiped out on one (a book
+    without liquidations stops there)."""
+    return {s for s, r in coins.items()
+            if np.any(((r["leverage"] != 0) | (r["returns"] <= -1))[r["days"] >= ms(since)])}
 
 
 def within(days, first, last):
@@ -294,17 +293,14 @@ def report(markets, c, members, maxima):
     return lines, (days, base)
 
 
-def setup(ranges=False):
+def setup():
     """c, the monthly lists through the reported period, every coin ever on them and Hyperliquid's maximum leverage
-    for each. With `ranges`, the coins on Hyperliquid's terms on some night also get their hourly lows and highs."""
+    for each."""
     c = backtest.scales(backtest.Market())
     members = lists(until=REPORTED[1])
     symbols = sorted(set().union(*members.values()))
-    markets = {s: CoinMarket(s) for s in symbols}
     maxima = max_leverages(json.load(open("data/hl_meta_universe.json")), symbols)
-    if ranges:
-        markets |= {s: CoinMarket(s, ranges=True) for s in priced(markets, maxima)}
-    return c, members, markets, maxima
+    return c, members, {s: CoinMarket(s) for s in symbols}, maxima
 
 
 def check():
@@ -340,18 +336,22 @@ def check():
 
 def preflight(markets, c, members, maxima):
     """Refuse to start the read while a coin that holds a position from SWITCH has no maximum leverage on
-    Hyperliquid: the book would stop on it halfway."""
-    coins = basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None, liquidate=False, hl=False)[2]
-    unlisted = sorted(holders(coins) - set(maxima))
+    Hyperliquid: the book would stop on it halfway. Returns the held coins, the ones that need hourly lows and
+    highs."""
+    held = holders(basket(markets, c, members, maxima, REPORTED[1], fee=FEE, ceiling=None, liquidate=False,
+                          hl=False)[2])
+    unlisted = sorted(held - set(maxima))
     if unlisted:
         raise SystemExit(f"no maximum leverage on Hyperliquid for {', '.join(unlisted)}, held from {SWITCH}")
+    return held
 
 
 def read():
     if GUARD.exists():
         raise SystemExit(f"{GUARD} exists: the read was done. A rerun needs a bug fix logged with the results.")
-    c, members, markets, maxima = setup(ranges=True)
-    preflight(markets, c, members, maxima)
+    c, members, markets, maxima = setup()
+    for symbol in preflight(markets, c, members, maxima):
+        markets[symbol].load_ranges(RANGES_END)
     GUARD.parent.mkdir(parents=True, exist_ok=True)
     GUARD.write_text("read started\n")
     lines, (days, returns) = report(markets, c, members, maxima)
