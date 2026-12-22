@@ -77,3 +77,21 @@ def test_spanning_allocation_flat_incumbent_fallback():
     c, _ = synthetic_pair(sr_c=1.2, sr_v=0.0, rho=0.0, vol_c=0.20, vol_v=0.20)
     res = spanning_allocation(c, np.zeros_like(c))
     assert res["flat_incumbent"] and res["beta"] == 0.0 and res["w_risk"] == 1.0 and res["t_hac"] > 1.65
+
+
+def test_spanning_allocation_exact_copy_of_incumbent_gets_zero_weight_and_zero_t_hac():
+    for seed in range(50):
+        rng = np.random.default_rng(seed)
+        incumbent = rng.normal(0.001, 0.015, 570)
+        res = spanning_allocation(incumbent, incumbent)
+        assert res["w_risk"] == 0.0 and res["w_dollars"] == 0.0 and res["t_hac"] == 0.0
+
+
+def test_log_drawdown_flat_series_is_positive_zero():
+    res = log_drawdown_ok(np.zeros(100))
+    assert f"{res['log_drawdown']:.3f}" == "0.000" and f"{res['drawdown']:.3f}" == "0.000"
+
+
+def test_log_drawdown_rejects_nan_returns():
+    with pytest.raises(ValueError, match="NaN"):
+        log_drawdown_ok(np.array([0.01, np.nan, 0.0]), vol_log=0.20)

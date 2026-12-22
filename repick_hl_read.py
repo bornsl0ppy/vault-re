@@ -2,7 +2,7 @@
 4.5 bps a side (10 bps as the stress), a leverage limit per coin, and liquidations on Binance's hourly lows and highs.
 Before that the book is repick_read.py's, on Binance funding at 5 bps from 2021-01-01, so the switch finds the
 positions the rule held. Pre-registered and read once, and it can only kill: K1, profitable at 4.5 and at 10 bps a
-side; K2, worst drawdown within 2.5 x volatility, never ruined. Read-only.
+side; K2, scale-invariant log-drawdown (<= 30% hard stop), never ruined. Read-only.
 
     python repick_hl_read.py check     # the coins to pull, the trading path against repick_read's, BTC on HL funding
     python pull.py hl-funding-batch 2024-01-31 --until 2026-11-01 COIN...      # the coins check names

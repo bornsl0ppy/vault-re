@@ -50,6 +50,8 @@ def log_drawdown_ok(returns, *, vol_log=None, k=2.0, max_horizon_years=3.0, hard
     plus a hard capital stop (DD <= hard_stop) and zero ruin.
     Pass `vol_log` (frozen pre-registered annualized log-return vol) for live/forward tripwires."""
     r = np.asarray(returns, dtype=float)
+    if np.isnan(r).any():
+        raise ValueError("returns contain NaN")
     horizon_years = len(r) / 365.0
     if len(r) == 0:
         return dict(passed=True, drawdown=0.0, log_drawdown=0.0, limit=0.0,
@@ -65,7 +67,8 @@ def log_drawdown_ok(returns, *, vol_log=None, k=2.0, max_horizon_years=3.0, hard
     equity = np.cumprod(1.0 + r)
     peak = np.maximum.accumulate(np.concatenate([[1.0], equity]))[1:]
     drawdown = float(max(0.0, -(equity / peak - 1.0).min()))
-    log_dd = float(-np.log(1.0 - drawdown)) if drawdown < 1.0 else np.inf
+    drawdown = 0.0 if drawdown == 0 else drawdown
+    log_dd = (0.0 if drawdown == 0 else float(-np.log(1.0 - drawdown))) if drawdown < 1.0 else np.inf
     if vol_log is None:
         log_r = np.log1p(r)
         v = float(log_r.std(ddof=1) * np.sqrt(365)) if len(log_r) > 1 else 0.0
@@ -110,13 +113,22 @@ def spanning_allocation(candidate, incumbent, *, flat_vol_floor=0.01):
         return dict(w_risk=w, w_dollars=w, sr_c=sr_c, sr_v=0.0, rho=0.0, beta=0.0,
                     t_hac=hac_t_stat(c), residual=c.copy(), flat_incumbent=True)
     sr_v = float(v.mean() * 365 / vol_v)
-    rho = float(np.corrcoef(c, v)[0, 1])
-    s_c = max(0.0, sr_c - rho * sr_v) if sr_c > 0 else 0.0
-    s_v = max(0.0, sr_v - rho * sr_c) if sr_v > 0 else 0.0
+    rho = float(np.clip(np.corrcoef(c, v)[0, 1], -1.0, 1.0))
+    tol = 1e-12
+    scale = max(1.0, abs(sr_c), abs(sr_v))
+    raw_c = sr_c - rho * sr_v
+    raw_v = sr_v - rho * sr_c
+    s_c = raw_c if (sr_c > 0 and raw_c > tol * scale) else 0.0
+    s_v = raw_v if (sr_v > 0 and raw_v > tol * scale) else 0.0
     w_risk = float(s_c / (s_c + s_v)) if (s_c + s_v) > 0 else 0.0
     a_c, a_v = s_c / vol_c, s_v / vol_v
     w_dollars = float(a_c / (a_c + a_v)) if (a_c + a_v) > 0 else 0.0
     residual, exposures = alpha(c, [v])
+    if residual.std() <= tol * c.std():
+        residual = np.zeros_like(c)
+        t_hac = 0.0
+    else:
+        t_hac = hac_t_stat(residual)
     return dict(w_risk=w_risk, w_dollars=w_dollars, sr_c=sr_c, sr_v=sr_v, rho=rho,
-                beta=float(exposures[0]), t_hac=hac_t_stat(residual), residual=residual,
+                beta=float(exposures[0]), t_hac=t_hac, residual=residual,
                 flat_incumbent=False)
