@@ -22,6 +22,7 @@ from grid_backtest import binance_symbol, hl_coin, hl_listings
 from repick_read import FEE, SLOTS, lists, month
 from repick_read import basket as repick_basket
 from rule import DAY
+from stats import log_drawdown_ok
 
 FIRST, SWITCH = "2021-01-01", "2024-02-01"
 GATED = ("2024-02-01", "2025-08-23")
@@ -299,17 +300,18 @@ def report(markets, c, members, maxima):
     gated = within(days, *GATED)
     ruined = np.any(base[days <= ms(GATED[1])] <= -1)
     end = date(days[np.argmax(base <= -1)]) if ruined else GATED[1]
-    drawdown_within = False
-    if not ruined:
-        s = summary(base[gated])
-        drawdown_within = -s["drawdown"] <= 2.5 * s["vol"]
+    dd_check = log_drawdown_ok(base[gated]) if not ruined else dict(passed=False, drawdown=1.0, log_drawdown=np.inf,
+                                                                    limit=0.0, vol_log=0.0, ruined=True)
     gates = {"K1 profitable at 4.5 and at 10 bps a side": compounded(base[gated]) > 0 and compounded(stress[gated]) > 0,
-             "K2 worst drawdown within 2.5 x vol, and never ruined": drawdown_within}
+             "K2 worst drawdown within log-DD limit (<= 30% hard stop), and never ruined": dd_check["passed"]}
     lines = [f"== +convexity's rule on the monthly re-picked list, on Hyperliquid's terms from {SWITCH} (leverage "
              f"limit min(3x, half the coin's maximum)) in one book from {FIRST}; gated {GATED[0]} to {GATED[1]} "
              f"({gated.sum()} nights)",
              described("basket, 4.5 bps a side", days, base, gated),
              described("basket, 10 bps a side", days, stress, gated)]
+    if not ruined:
+        lines.append(f"log-DD {dd_check['log_drawdown']:.3f} against limit {dd_check['limit']:.3f} "
+                     f"(vol_log {dd_check['vol_log'] * 100:.1f}%, hard stop 30.0%)")
     lines += [f"  {'PASS' if ok else 'FAIL'}  {gate}" for gate, ok in gates.items()]
     lines.append("\n== reported, not gated" + (f", to the ruin on {end}" if ruined else ""))
     alive = within(days, GATED[0], end)
